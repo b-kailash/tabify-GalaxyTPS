@@ -32,6 +32,7 @@ Built on the community work in **[infernix/samsung_tabpro_s](https://github.com/
 | `audio-speakers` | Silent internal speakers (ALC298) | Replays the speaker-amplifier init sequence at every boot (upstream's work; adds the LTE model name) |
 | `accel-rotation` | Screen never auto-rotates (SMO8A80 accelerometer has no driver) | A tiny DKMS module that binds the chip (ST LIS2HH12) to the kernel's `st_accel` driver, plus a udev mounting-matrix rule |
 | `osk-builtin` | No keyboard? You need an on-screen one | Enables GNOME's built-in keyboard and disables the GJS OSK extension, which breaks on GNOME 51 |
+| `wifi-ath10k-firmware` | Qualcomm QCA6174 Wi-Fi firmware (upstream's `ath10k` note) | Downloads upstream's two `hw3.0` files at a pinned commit, checks their SHA-256, backs up what it replaces, deletes nothing. **Usually not needed on current Fedora**, which already ships newer firmware; it is a no-op unless Wi-Fi fails to start with firmware-load errors. Needs a reboot |
 
 Not fixable yet (brightness on the OLED, LTE modem, cameras…): see [docs/KNOWN-LIMITATIONS.md](docs/KNOWN-LIMITATIONS.md).
 

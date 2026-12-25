@@ -2,7 +2,7 @@
 
 This project builds on **[infernix/samsung_tabpro_s](https://github.com/infernix/samsung_tabpro_s)**,
 the community collection of Samsung Galaxy TabPro S Linux quirks and scripts.
-It is **not a fork**; it adds a front end, newer-kernel/Fedora 45 findings, and two new fixes,
+It is **not a fork**; it adds a front end, newer-kernel/Fedora 45 findings, and new fixes,
 and it points back to the original for everything it reuses.
 
 | What | Where it comes from |
@@ -10,7 +10,8 @@ and it points back to the original for everything it reuses.
 | `fixes/audio-speakers/upstream/*` | Copied **unmodified** from upstream `audio/` at commit [`151ea1d`](https://github.com/infernix/samsung_tabpro_s/commit/151ea1dd1f25632b04e611cf8fd77dc6c5826d7f) (31 Jul 2026, PR #10 "tabpro-s-audio-fix"). Public domain (Unlicense). |
 | `fixes/audio-speakers/patched/tabpro-audio-amp-init` | The same upstream file with **one condition changed**, shown in `fixes/audio-speakers/lte-product-name.diff`: it also accepts the product name `Galaxy TabPro S LTE`. All hardware ID checks are unchanged. |
 | `fixes/accel-rotation/module/` | Derived from Linux `drivers/iio/accel/st_accel_i2c.c` (v7.3.11, Denis Ciocca, STMicroelectronics), **GPL-2.0-only**. Only the ACPI ID table, driver name and module description were changed. |
-| Brightness / Wi-Fi / dock notes | Upstream's README lists them; see `docs/KNOWN-LIMITATIONS.md` for what was found on a current Fedora/Wayland system. |
+| `fixes/wifi-ath10k-firmware/` | Implements upstream's `ath10k` note (README, item 1; files in `ath10k/QCA6174/hw3.0/`, added 11 Sep 2016 for kernel 4.7). **Nothing is vendored**: the two files are downloaded from upstream at commit `151ea1d` and verified against the SHA-256 in `files.sha256`. Deliberately **not** implemented: upstream's advice to delete everything else in `/lib/firmware`, which would break a modern system. The firmware itself is Qualcomm Atheros' (redistributable under the linux-firmware licence). |
+| Brightness / dock notes | Upstream's README lists them; see `docs/KNOWN-LIMITATIONS.md` for what was found on a current Fedora/Wayland system. |
 
 ## Keeping in sync
 To update the audio fix to a newer upstream version, copy upstream's `audio/` directory over
