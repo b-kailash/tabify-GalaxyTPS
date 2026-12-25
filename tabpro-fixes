@@ -29,6 +29,25 @@ LIMITS_FILE = os.path.join(ROOT, "docs", "KNOWN-LIMITATIONS.md")
 
 APPLIED, NOT_APPLIED, NOT_APPLICABLE, ERROR = "applied", "not applied", "n/a", "error"
 
+WARNING_TITLE = "Use at your own risk"
+WARNING_BODY = (
+    "These fixes write to hardware registers, install kernel modules and change boot and system "
+    "configuration. A bug, a mistake, or a different hardware revision could cause loss of "
+    "functionality or data and, in the worst case, leave the device unusable (\"bricked\"). "
+    "There is NO WARRANTY. Back up your data first. This project is not affiliated with Samsung "
+    "and changes like these may void your warranty.")
+
+
+def confirm_cli(args):
+    """Show the risk warning and require explicit consent (skipped for --dry-run / --yes)."""
+    if getattr(args, "dry_run", False) or getattr(args, "yes", False):
+        return True
+    print("\n" + textwrap.fill("WARNING - " + WARNING_TITLE.upper() + ". " + WARNING_BODY, 78) + "\n")
+    if not sys.stdin.isatty():
+        print("Not interactive: re-run with --yes to accept this risk.", file=sys.stderr)
+        return False
+    return input('Type "yes" to continue: ').strip().lower() == "yes"
+
 
 # ----------------------------------------------------------------------------
 # Fix definitions
@@ -210,12 +229,16 @@ def cmd_apply_revert(action, args, fixes):
     require_hardware(args.force)
     if args.all:
         targets = [f for f in fixes if detect(f) != NOT_APPLICABLE]
-        if action == "apply":
-            targets = [f for f in targets if f.category != "general"] if not args.include_general else targets
     else:
         if not args.ids:
             sys.exit("give one or more fix ids, or --all (see: tabpro-fixes list)")
         targets = find_fixes(args.ids, fixes)
+    if not any(detect(f) != NOT_APPLICABLE for f in targets):
+        print("Nothing to do.")
+        return 0
+    if not confirm_cli(args):
+        print("Cancelled; nothing was changed.")
+        return 1
     worst = 0
     for fix in targets:
         rc = do_action(fix, action, args.force, "sudo", args.dry_run)
@@ -234,6 +257,9 @@ def cmd_info(_args, _fixes):
 
 def cmd_menu(args, fixes):
     require_hardware(args.force)
+    if not confirm_cli(args):
+        print("Cancelled; nothing was changed.")
+        return 1
     selected = set()
     while True:
         print("\n=== Galaxy TabPro S fixes ===")
@@ -282,7 +308,7 @@ def cmd_gui(args, fixes):
         import gi
         gi.require_version("Gtk", "4.0")
         gi.require_version("Adw", "1")
-        from gi.repository import Adw, Gdk, GLib, Gtk
+        from gi.repository import Adw, Gdk, GLib, Graphene, Gtk
     except (ImportError, ValueError) as exc:
         print("GUI not available (%s). Falling back to the text menu." % exc, file=sys.stderr)
         return cmd_menu(args, fixes)
@@ -400,6 +426,17 @@ def cmd_gui(args, fixes):
             todo = self.pending()
             if not todo or self.busy:
                 return
+            dlg = Adw.MessageDialog(transient_for=self, heading=WARNING_TITLE, body=WARNING_BODY)
+            dlg.add_response("cancel", "Cancel")
+            dlg.add_response("go", "I understand - apply")
+            dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
+            dlg.set_default_response("cancel")
+            dlg.set_close_response("cancel")
+            dlg.connect("response", lambda _d, r: self.start(todo) if r == "go" else None)
+            self.warn_dialog = dlg
+            dlg.present()
+
+        def start(self, todo):
             self.busy = True
             self.apply_btn.set_sensitive(False)
             threading.Thread(target=self.worker, args=(todo,), daemon=True).start()
@@ -415,6 +452,53 @@ def cmd_gui(args, fixes):
                 self.toasts.add_toast(Adw.Toast(title="Done" if not failures else "%d step(s) failed - see the log" % failures))
                 return False
             GLib.idle_add(done)
+
+        # -- documentation screenshots (tabpro-fixes gui --screenshot-dir DIR) --
+        @staticmethod
+        def snap(widget, path, scale=2):
+            """Render a mapped window to a PNG, without needing compositor permissions."""
+            w, h = widget.get_width(), widget.get_height()
+            snapshot = Gtk.Snapshot.new()
+            snapshot.scale(scale, scale)
+            Gtk.WidgetPaintable.new(widget).snapshot(snapshot, w, h)
+            node = snapshot.to_node()
+            area = Graphene.Rect().init(0, 0, w * scale, h * scale)
+            widget.get_native().get_renderer().render_texture(node, area).save_to_png(path)
+
+        def run_shots(self, outdir):
+            os.makedirs(outdir, exist_ok=True)
+            shot = lambda name: self.snap(self, os.path.join(outdir, name))
+            state = {}
+
+            def toggle_off():
+                for fix in fixes:
+                    row, status = self.rows[fix.id]
+                    if status == APPLIED and row.get_sensitive():
+                        state["row"] = row
+                        row.set_active(False)
+                        return
+
+            def warn_shot():
+                self.snap(self.warn_dialog, os.path.join(outdir, "warning.png"))
+                self.warn_dialog.close()
+
+            def info_shot():
+                self.snap(self.info_window, os.path.join(outdir, "limitations.png"))
+                self.info_window.close()
+
+            seq = [lambda: shot("main.png"), toggle_off, lambda: shot("pending.png"),
+                   lambda: self.on_apply(None), warn_shot, lambda: state["row"].set_active(True),
+                   lambda: self.on_info(None), info_shot, lambda: self.get_application().quit()]
+
+            def run(i):
+                try:
+                    seq[i]()
+                except Exception as exc:   # keep going; report at the end
+                    print("screenshot step %d failed: %s" % (i, exc), file=sys.stderr)
+                if i + 1 < len(seq):
+                    GLib.timeout_add(900, run, i + 1)
+                return False
+            run(0)
 
         def on_info(self, _btn):
             try:
@@ -432,6 +516,7 @@ def cmd_gui(args, fixes):
             tb.add_top_bar(Adw.HeaderBar())
             tb.set_content(sc)
             dlg.set_content(tb)
+            self.info_window = dlg
             dlg.present()
 
     class App(Adw.Application):
@@ -446,7 +531,10 @@ def cmd_gui(args, fixes):
                 provider.load_from_data(CSS)
             Gtk.StyleContext.add_provider_for_display(
                 Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-            Window(self).present()
+            win = Window(self)
+            win.present()
+            if getattr(args, "screenshot_dir", None):
+                GLib.timeout_add(2500, lambda: (win.run_shots(args.screenshot_dir), False)[1])
 
     return App().run([sys.argv[0]])
 
@@ -463,11 +551,13 @@ def main(argv=None):
         p = sub.add_parser(name, help=name + " fixes")
         p.add_argument("ids", nargs="*")
         p.add_argument("--all", action="store_true", help="every applicable fix")
-        p.add_argument("--include-general", action="store_true", help="with apply --all: also non-hardware workarounds")
         p.add_argument("--dry-run", action="store_true", help="show what would run, change nothing")
+        p.add_argument("-y", "--yes", action="store_true", help="accept the use-at-your-own-risk warning without asking")
         p.add_argument("--force", action="store_true", dest="force_sub", help="re-run even if already applied")
-    sub.add_parser("menu", help="interactive text menu")
-    sub.add_parser("gui", help="graphical window")
+    mp = sub.add_parser("menu", help="interactive text menu")
+    mp.add_argument("-y", "--yes", action="store_true", help="accept the use-at-your-own-risk warning without asking")
+    gp = sub.add_parser("gui", help="graphical window")
+    gp.add_argument("--screenshot-dir", metavar="DIR", help="render the README screenshots into DIR and exit")
     sub.add_parser("info", help="known limitations")
 
     args = ap.parse_args(argv)
