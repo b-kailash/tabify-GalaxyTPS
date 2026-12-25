@@ -486,7 +486,24 @@ def cmd_gui(args, fixes):
                 self.snap(self.info_window, os.path.join(outdir, "limitations.png"))
                 self.info_window.close()
 
-            seq = [lambda: shot("main.png"), toggle_off, lambda: shot("pending.png"),
+            def pending_shot():
+                shot("pending.png")
+                row = state.get("row")
+                if row is not None and os.environ.get("TABPRO_SHOT_DEBUG"):
+                    sw = row.get_last_child()
+                    def find(w):
+                        while w:
+                            if isinstance(w, Gtk.Switch):
+                                return w
+                            hit = find(w.get_first_child())
+                            if hit:
+                                return hit
+                            w = w.get_next_sibling()
+                    sw = find(row)
+                    print("DEBUG row.active=%s switch.active=%s switch.state=%s css=%s sensitive=%s" % (
+                        row.get_active(), sw.get_active(), sw.get_state(), sw.get_css_classes(), sw.get_sensitive()), flush=True)
+
+            seq = [lambda: shot("main.png"), toggle_off, pending_shot,
                    lambda: self.on_apply(None), warn_shot, lambda: state["row"].set_active(True),
                    lambda: self.on_info(None), info_shot, lambda: self.get_application().quit()]
 
@@ -496,7 +513,7 @@ def cmd_gui(args, fixes):
                 except Exception as exc:   # keep going; report at the end
                     print("screenshot step %d failed: %s" % (i, exc), file=sys.stderr)
                 if i + 1 < len(seq):
-                    GLib.timeout_add(900, run, i + 1)
+                    GLib.timeout_add(int(os.environ.get("TABPRO_SHOT_DELAY_MS", "2500")), run, i + 1)
                 return False
             run(0)
 
