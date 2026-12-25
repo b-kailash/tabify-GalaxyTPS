@@ -27,13 +27,23 @@ Built on the community work in **[infernix/samsung_tabpro_s](https://github.com/
 
 ## Fixes
 
-| ID | What it fixes | How |
-|---|---|---|
-| `audio-speakers` | Silent internal speakers (ALC298) | Replays the speaker-amplifier init sequence at every boot (upstream's work; adds the LTE model name) |
-| `accel-rotation` | Screen never auto-rotates (SMO8A80 accelerometer has no driver) | A tiny DKMS module that binds the chip (ST LIS2HH12) to the kernel's `st_accel` driver, plus a udev mounting-matrix rule |
-| `wifi-ath10k-firmware` | Qualcomm QCA6174 Wi-Fi firmware (upstream's `ath10k` note) | Downloads upstream's two `hw3.0` files at a pinned commit, checks their SHA-256, backs up what it replaces, deletes nothing. **Usually not needed on current Fedora**, which already ships newer firmware; it is a no-op unless Wi-Fi fails to start with firmware-load errors. Needs a reboot |
+| ID | What it fixes | How | Docs |
+|---|---|---|---|
+| `audio-speakers` | Silent internal speakers (ALC298) | Replays the speaker-amplifier init sequence at every boot (upstream's work; adds the LTE model name) | [read](docs/fixes/audio-speakers.md) |
+| `accel-rotation` | Screen never auto-rotates (SMO8A80 accelerometer has no driver) | A tiny DKMS module that binds the chip (ST LIS2HH12) to the kernel's `st_accel` driver, plus a udev mounting-matrix rule | [read](docs/fixes/accel-rotation.md) |
+| `wifi-ath10k-firmware` | Qualcomm QCA6174 Wi-Fi firmware (upstream's `ath10k` note) | Downloads upstream's two `hw3.0` files at a pinned commit, checks their SHA-256, backs up what it replaces, deletes nothing. **Usually not needed on current Fedora**, which already ships newer firmware; it is a no-op unless Wi-Fi fails to start with firmware-load errors. Needs a reboot | [read](docs/fixes/wifi-ath10k-firmware.md) |
 
 Not fixable yet (brightness on the OLED, LTE modem, cameras…): see [docs/KNOWN-LIMITATIONS.md](docs/KNOWN-LIMITATIONS.md).
+
+## Documentation
+
+Every fix has a detailed page covering the symptom, the cause, exactly what applying changes, how to check and undo it, the risks, and
+troubleshooting: **[docs/fixes/](docs/fixes/README.md)**. The same pages are built into the tool:
+
+* **Terminal:** `./tabpro-fixes help` lists them; `./tabpro-fixes help audio-speakers` shows one like a manual page (in a pager, with bold
+  headings; `--plain` for scripts).
+* **Window:** each fix has a **Details** button that opens its page, with a link to it on GitHub.
+* **Text menu:** `d 1` shows the manual page for fix 1.
 
 ## Screenshots
 
@@ -46,6 +56,13 @@ Captured on a Galaxy TabPro S LTE (Fedora 45, GNOME 51, dark theme).
     <td align="center"><img src="docs/screenshots/warning.png" width="170" alt="Use at your own risk confirmation dialog"><br><sub>You must accept the risk warning first</sub></td>
   </tr>
 </table>
+
+<details>
+<summary>Fix documentation (the <b>Details</b> button next to each fix)</summary>
+
+<img src="docs/screenshots/details.png" width="420" alt="Documentation page for a fix, opened from the Details button">
+
+</details>
 
 <details>
 <summary>Known limitations dialog (the <b>ⓘ</b> button)</summary>
@@ -71,7 +88,7 @@ Fixes install what they need (`dkms`, `kernel-devel`, `gcc`, `iio-sensor-proxy`)
 **GUI** — a switch per fix (on = applied). Flip the ones you want, tap **Apply changes**. Root steps ask for your
 password through the standard system prompt (usable with the on-screen keyboard).
 
-**Text menu** — `./tabpro-fixes menu`: type numbers to select, `a` to apply, `r` to revert, `d 1` to describe.
+**Text menu** — `./tabpro-fixes menu`: type numbers to select, `a` to apply, `r` to revert, `d 1` to read the manual page for fix 1.
 
 **Command line**
 
@@ -81,6 +98,7 @@ password through the standard system prompt (usable with the on-screen keyboard)
 ./tabpro-fixes apply --all                # every applicable fix
 ./tabpro-fixes apply wifi-ath10k-firmware --dry-run
 ./tabpro-fixes revert accel-rotation
+./tabpro-fixes help audio-speakers         # manual page for a fix (./tabpro-fixes help lists them)
 ./tabpro-fixes info                       # known limitations
 ```
 

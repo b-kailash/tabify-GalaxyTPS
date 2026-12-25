@@ -8,12 +8,14 @@ Three ways to use it:
     tabpro-fixes list            show every fix and whether it is applied
     tabpro-fixes apply ID...     apply fixes   (--all for every applicable one)
     tabpro-fixes revert ID...    undo fixes
+    tabpro-fixes help [TOPIC]    manual page for a fix (like man); no TOPIC lists them
     tabpro-fixes info            known limitations (things with no fix yet)
 
 Each fix lives in fixes/<id>/ with fix.conf, detect.sh, apply.sh and revert.sh.
 detect.sh exit codes: 0 = applied, 1 = not applied, 2 = not applicable here.
 """
 import re
+import shutil
 import argparse
 import json
 import os
@@ -27,6 +29,8 @@ ROOT = os.path.dirname(os.path.realpath(__file__))
 FIXES_DIR = os.path.join(ROOT, "fixes")
 LIB_DIR = os.path.join(ROOT, "lib")
 LIMITS_FILE = os.path.join(ROOT, "docs", "KNOWN-LIMITATIONS.md")
+DOCS_DIR = os.path.join(ROOT, "docs")
+REPO_URL = "https://github.com/b-kailash/samsung-tabpro-s-linux-fixes"
 
 APPLIED, NOT_APPLIED, NOT_APPLICABLE, ERROR = "applied", "not applied", "n/a", "error"
 
@@ -47,6 +51,254 @@ def short_name(fix):
 def action_label(fix, action):
     """The exact change a pending toggle will make, e.g. 'Disable Auto-rotate'."""
     return "%s %s" % ("Enable" if action == "apply" else "Disable", short_name(fix))
+
+
+# ----------------------------------------------------------------------------
+# Documentation: one Markdown page per fix (docs/fixes/<id>.md), shown like a man
+# page in the terminal and as styled text in the GUI.
+# ----------------------------------------------------------------------------
+def doc_path(topic_id):
+    return os.path.join(DOCS_DIR, "fixes", topic_id + ".md")
+
+
+def doc_url(topic_id):
+    return "%s/blob/main/docs/fixes/%s.md" % (REPO_URL, topic_id)
+
+
+def doc_topics(fixes):
+    """(topic, title, path, url) for every fix plus the general pages."""
+    topics = [(f.id, f.title, doc_path(f.id), doc_url(f.id)) for f in fixes]
+    topics += [
+        ("limitations", "Known limitations (no fix available)", LIMITS_FILE, REPO_URL + "/blob/main/docs/KNOWN-LIMITATIONS.md"),
+        ("kernel-patch", "Kernel patch for the accelerometer", os.path.join(DOCS_DIR, "kernel-patch", "README.md"),
+         REPO_URL + "/blob/main/docs/kernel-patch/README.md"),
+        ("credits", "Upstream work and credits", os.path.join(ROOT, "UPSTREAM.md"), REPO_URL + "/blob/main/UPSTREAM.md"),
+    ]
+    return topics
+
+
+def read_doc(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
+def md_blocks(text):
+    """Parse the small Markdown subset the docs use into (kind, text) blocks.
+
+    kinds: h1 h2 h3 p bullet number code
+    """
+    blocks, para, code = [], [], None
+
+    def flush():
+        if para:
+            blocks.append(("p", " ".join(x.strip() for x in para)))
+            para.clear()
+
+    lines = text.split("\n")
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        i += 1
+        if code is not None:
+            if line.startswith("```"):
+                blocks.append(("code", "\n".join(code)))
+                code = None
+            else:
+                code.append(line)
+            continue
+        if line.startswith("```"):
+            flush()
+            code = []
+            continue
+        m = re.match(r"(#{1,3})\s+(.*)", line)
+        if m:
+            flush()
+            blocks.append(("h%d" % len(m.group(1)), m.group(2).strip()))
+            continue
+        if line.lstrip().startswith("|"):
+            flush()
+            rows = [line]
+            while i < len(lines) and lines[i].lstrip().startswith("|"):
+                rows.append(lines[i])
+                i += 1
+            cells = [[c.strip() for c in r.strip().strip("|").split("|")] for r in rows]
+            has_header = len(cells) > 1 and all(re.fullmatch(r":?-{3,}:?", c) for c in cells[1])
+            for row in cells[2 if has_header else 0:]:
+                head = row[0] if row[0].startswith("`") else "**%s**" % row[0]
+                blocks.append(("bullet", ("%s: %s" % (head, " ".join(row[1:]))) if len(row) > 1 else row[0]))
+            continue
+        m = re.match(r"\s*[*-]\s+(.*)", line)
+        if m:
+            flush()
+            item = [m.group(1)]
+            while i < len(lines) and lines[i].startswith("  ") and not re.match(r"\s*([*-]|\d+\.)\s", lines[i]) and lines[i].strip():
+                item.append(lines[i].strip())
+                i += 1
+            blocks.append(("bullet", " ".join(item)))
+            continue
+        m = re.match(r"\s*(\d+)\.\s+(.*)", line)
+        if m:
+            flush()
+            item = [m.group(2)]
+            while i < len(lines) and lines[i].startswith("  ") and not re.match(r"\s*([*-]|\d+\.)\s", lines[i]) and lines[i].strip():
+                item.append(lines[i].strip())
+                i += 1
+            blocks.append(("number:" + m.group(1), " ".join(item)))
+            continue
+        if not line.strip():
+            flush()
+            continue
+        para.append(line)
+    flush()
+    return blocks
+
+
+def inline_segments(text):
+    """Split inline Markdown into (text, style) with style in None, 'bold', 'code'. Links become 'text (url)'."""
+    text = re.sub(r"\[([^\]]+)\]\((https?://[^)]+)\)", r"\1 (\2)", text)
+    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)      # relative links: keep the words only
+    out = []
+    for part in re.split(r"(\*\*[^*]+\*\*|`[^`]+`)", text):
+        if not part:
+            continue
+        if part.startswith("**") and part.endswith("**"):
+            out.append((part[2:-2], "bold"))
+        elif part.startswith("`") and part.endswith("`"):
+            out.append((part[1:-1], "code"))
+        else:
+            out.append((part, None))
+    return out
+
+
+def render_man(text, width=80, color=False):
+    """Render a doc page in the style of a manual page: plain text with optional ANSI bold."""
+    bold, reset = ("\x1b[1m", "\x1b[0m") if color else ("", "")
+
+    def paragraph(s, indent, bullet=None):
+        """Wrap s to the width, with an optional hanging bullet, and bold the styled spans."""
+        segs = inline_segments(s)
+        plain = "".join(t for t, _ in segs)
+        spans, pos = [], 0
+        for t, st in segs:
+            if st:
+                spans.append((pos, pos + len(t)))
+            pos += len(t)
+        hang = indent + (len(bullet) + 1 if bullet else 0)
+        wrapped = textwrap.wrap(plain, max(20, width - hang), break_on_hyphens=False,
+                                break_long_words=False) or [""]
+        out, offset = [], 0
+        for n, ln in enumerate(wrapped):
+            start = plain.index(ln, offset) if ln else offset
+            offset = start + len(ln)
+            if color and spans:
+                pieces, cur = [], 0
+                for a, b in spans:
+                    a2, b2 = max(a, start), min(b, offset)
+                    if a2 < b2:
+                        pieces += [ln[cur:a2 - start], bold + ln[a2 - start:b2 - start] + reset]
+                        cur = b2 - start
+                ln = "".join(pieces) + ln[cur:]
+            if bullet:
+                lead = " " * indent + (bullet + " " if n == 0 else " " * (len(bullet) + 1))
+            else:
+                lead = " " * indent
+            out.append(lead + ln)
+        return "\n".join(out)
+
+    def is_list(kind):
+        return kind == "bullet" or kind.startswith("number:")
+
+    def blank_before(prev, kind):
+        if prev is None:
+            return False
+        if kind in ("h1", "h2", "h3"):
+            return True
+        if prev in ("h1", "h2", "h3"):
+            return False
+        return not (is_list(prev) and is_list(kind))
+
+    out = ["TABPRO-FIXES(7)" + "Galaxy TabPro S fixes".center(width - 30) + "TABPRO-FIXES(7)", ""]
+    prev = None
+    for kind, body in md_blocks(text):
+        if blank_before(prev, kind):
+            out.append("")
+        if kind == "h1":
+            out.append(bold + "NAME" + reset)
+            out.append(paragraph(body, 7))
+        elif kind == "h2":
+            out.append(bold + body.upper() + reset)
+        elif kind == "h3":
+            out.append("   " + bold + body + reset)
+        elif kind == "p":
+            out.append(paragraph(body, 7))
+        elif kind == "bullet":
+            out.append(paragraph(body, 7, "\u2022"))
+        elif is_list(kind):
+            out.append(paragraph(body, 7, kind.split(":")[1] + "."))
+        elif kind == "code":
+            out.extend(" " * 11 + c for c in body.split("\n"))
+        prev = kind
+    return "\n".join(out) + "\n"
+
+
+def show_paged(text, no_pager=False):
+    """Print text, through a pager (like man) when stdout is a terminal."""
+    if not no_pager and sys.stdout.isatty():
+        cmd = os.environ.get("PAGER")
+        argv = cmd.split() if cmd else (["less", "-R"] if shutil.which("less") else None)
+        if argv and shutil.which(argv[0]):
+            try:
+                p = subprocess.Popen(argv, stdin=subprocess.PIPE)
+                try:
+                    p.communicate(text.encode("utf-8"))
+                except BrokenPipeError:
+                    pass
+                return
+            except OSError:
+                pass
+    sys.stdout.write(text)
+
+
+def find_topic(fixes, name):
+    topics = doc_topics(fixes)
+    exact = [t for t in topics if t[0] == name]
+    if exact:
+        return exact[0]
+    pref = [t for t in topics if t[0].startswith(name)]
+    return pref[0] if len(pref) == 1 else None
+
+
+def cmd_help(args, fixes):
+    topics = doc_topics(fixes)
+    if not args.topic:
+        print("tabpro-fixes help TOPIC   - read the manual page for a fix\n")
+        print("Fix pages:")
+        for t in topics:
+            if t[0] == "limitations":
+                print("\nOther pages:")
+            print("  %-22s %s" % (t[0], t[1]))
+        print("\nExamples:\n  tabpro-fixes help audio-speakers\n  tabpro-fixes help limitations   (same as: tabpro-fixes info)")
+        return 0
+    topic = find_topic(fixes, args.topic)
+    if topic is None:
+        print("No manual page for %r. Available: %s" % (args.topic, ", ".join(t[0] for t in topics)), file=sys.stderr)
+        return 2
+    return show_topic(topic, no_pager=args.no_pager, plain=args.plain)
+
+
+def show_topic(topic, no_pager=False, plain=False):
+    name, title, path, url = topic
+    md = read_doc(path)
+    if md is None:
+        print("%s not found. Online: %s" % (os.path.relpath(path, ROOT), url), file=sys.stderr)
+        return 1
+    tty = sys.stdout.isatty() and not no_pager and not plain
+    width = min(shutil.get_terminal_size((80, 24)).columns, 80) if sys.stdout.isatty() else 80
+    show_paged(render_man(md, width=width, color=tty) + "\nOnline: %s\n" % url, no_pager=no_pager or plain)
+    return 0
 
 
 def confirm_cli(args):
@@ -226,6 +478,7 @@ def cmd_list(args, fixes):
         print("%s %-16s %-12s %s" % (mark[r["status"]], r["id"], r["status"], r["title"]))
         print("    %s" % r["summary"])
     print("\n[x] applied   [ ] not applied   [-] not applicable here   [?] could not check")
+    print("Read the details of a fix with:  tabpro-fixes help <id>")
     return 0
 
 
@@ -257,13 +510,9 @@ def cmd_apply_revert(action, args, fixes):
     return worst
 
 
-def cmd_info(_args, _fixes):
-    try:
-        with open(LIMITS_FILE, encoding="utf-8") as fh:
-            print(fh.read())
-    except OSError:
-        print("docs/KNOWN-LIMITATIONS.md not found")
-    return 0
+def cmd_info(args, fixes):
+    return show_topic(find_topic(fixes, "limitations"), no_pager=getattr(args, "no_pager", False),
+                      plain=getattr(args, "plain", False))
 
 
 def cmd_menu(args, fixes):
@@ -280,7 +529,7 @@ def cmd_menu(args, fixes):
             sel = "*" if f.id in selected else " "
             print(" %s%d) %-34s [%s]" % (sel, n, f.title[:34], mark[statuses[f.id]]))
         print("\nNumbers toggle selection.  a = apply selected   r = revert selected")
-        print("d = describe a fix   i = known limitations   q = quit")
+        print("d N = read the manual page for fix N   i = known limitations   q = quit")
         try:
             raw = input("> ").strip().lower()
         except (EOFError, KeyboardInterrupt):
@@ -289,12 +538,11 @@ def cmd_menu(args, fixes):
         if raw in ("q", "quit", "exit"):
             return 0
         if raw == "i":
-            cmd_info(args, fixes)
+            show_topic(find_topic(fixes, "limitations"))
         elif raw.startswith("d"):
             for tok in raw[1:].split():
                 if tok.isdigit() and 1 <= int(tok) <= len(fixes):
-                    f = fixes[int(tok) - 1]
-                    print("\n%s\n%s\n" % (f.title, textwrap.fill(f.description, 78)))
+                    show_topic(find_topic(fixes, fixes[int(tok) - 1].id))
         elif raw in ("a", "r"):
             if not selected:
                 print("Nothing selected.")
@@ -364,6 +612,29 @@ def cmd_gui(args, fixes):
                 row.set_title_lines(2)
                 row.set_subtitle_lines(4)
                 row.connect("notify::active", self.on_toggle)
+                details = Gtk.Button(label="Details")
+                details.add_css_class("flat")
+                details.set_valign(Gtk.Align.CENTER)
+                details.set_tooltip_text("Read the documentation for this fix")
+                details.connect("clicked", lambda _b, f=fix: self.show_doc(f.title, doc_path(f.id), doc_url(f.id)))
+                row.add_suffix(details)
+                # keep the switch at the far right, with Details to its left
+                try:
+                    box = details.get_parent()
+                    stack = [row]
+                    switch = None
+                    while stack and switch is None:
+                        w = stack.pop()
+                        if isinstance(w, Gtk.Switch):
+                            switch = w
+                        c = w.get_first_child()
+                        while c:
+                            stack.append(c)
+                            c = c.get_next_sibling()
+                    if switch is not None and switch.get_parent() is box:
+                        box.reorder_child_after(switch, details)
+                except Exception:
+                    pass
                 group.add(row)
                 self.rows[fix.id] = [row, NOT_APPLIED]
             self.summary = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER, halign=Gtk.Align.CENTER)
@@ -517,6 +788,10 @@ def cmd_gui(args, fixes):
                 self.snap(self.info_window, os.path.join(outdir, "limitations.png"))
                 self.info_window.close()
 
+            def details_shot():
+                self.snap(self.info_window, os.path.join(outdir, "details.png"))
+                self.info_window.close()
+
             def pending_shot():
                 shot("pending.png")
                 row = state.get("row")
@@ -536,36 +811,85 @@ def cmd_gui(args, fixes):
 
             seq = [lambda: shot("main.png"), toggle_off, pending_shot,
                    lambda: self.on_apply(None), warn_shot, lambda: state["row"].set_active(True),
-                   lambda: self.on_info(None), info_shot, lambda: self.get_application().quit()]
+                   lambda: self.on_info(None), info_shot,
+                   lambda: self.show_doc(fixes[0].title, doc_path(fixes[0].id), doc_url(fixes[0].id)), details_shot,
+                   lambda: self.get_application().quit()]
+
+            retryable = {0, 2, 4, 7, 9}      # steps that only take a picture, so repeating them is safe
+            tries = {}
 
             def run(i):
                 try:
                     seq[i]()
                 except Exception as exc:   # keep going; report at the end
+                    tries[i] = tries.get(i, 0) + 1
+                    if i in retryable and tries[i] < 4:
+                        GLib.timeout_add(int(os.environ.get("TABPRO_SHOT_DELAY_MS", "2500")), run, i)
+                        return False
+                    import traceback
                     print("screenshot step %d failed: %s" % (i, exc), file=sys.stderr)
+                    traceback.print_exc()
                 if i + 1 < len(seq):
                     GLib.timeout_add(int(os.environ.get("TABPRO_SHOT_DELAY_MS", "2500")), run, i + 1)
                 return False
             run(0)
 
         def on_info(self, _btn):
-            try:
-                with open(LIMITS_FILE, encoding="utf-8") as fh:
-                    text = fh.read()
-            except OSError:
-                text = "docs/KNOWN-LIMITATIONS.md not found"
-            dlg = Adw.Window(transient_for=self, modal=True, title="Known limitations",
-                             default_width=560, default_height=640)
-            tv = Gtk.TextView(editable=False, wrap_mode=Gtk.WrapMode.WORD, left_margin=16, right_margin=16, top_margin=16)
-            tv.get_buffer().set_text(text)
+            topic = find_topic(fixes, "limitations")
+            self.show_doc("Known limitations", topic[2], topic[3])
+
+        def show_doc(self, title, path, url):
+            """Open a documentation page in a window, with a link to it on GitHub."""
+            text = read_doc(path)
+            if text is None:
+                text = "# Not found\n\n%s is missing. The page is online:\n\n%s\n" % (os.path.relpath(path, ROOT), url)
+            dlg = Adw.Window(transient_for=self, modal=True, title=title, default_width=600, default_height=720)
+            tv = Gtk.TextView(editable=False, cursor_visible=False, wrap_mode=Gtk.WrapMode.WORD,
+                              left_margin=20, right_margin=20, top_margin=16, bottom_margin=24)
+            self.fill_doc(tv.get_buffer(), text)
+            tv.get_buffer().place_cursor(tv.get_buffer().get_start_iter())   # open at the top, not the end
             sc = Gtk.ScrolledWindow()
             sc.set_child(tv)
+            GLib.idle_add(lambda: sc.get_vadjustment().set_value(0) or False)
+            link = Gtk.LinkButton.new_with_label(url, "Open on GitHub")
+            hb = Adw.HeaderBar()
+            hb.pack_start(link)
             tb = Adw.ToolbarView()
-            tb.add_top_bar(Adw.HeaderBar())
+            tb.add_top_bar(hb)
             tb.set_content(sc)
             dlg.set_content(tb)
             self.info_window = dlg
             dlg.present()
+
+        @staticmethod
+        def fill_doc(buf, text):
+            """Show Markdown blocks in a TextBuffer with headings, bold, code and bullets."""
+            buf.create_tag("h1", weight=700, scale=1.45, pixels_below_lines=8)
+            buf.create_tag("h2", weight=700, scale=1.2, pixels_above_lines=18, pixels_below_lines=4)
+            buf.create_tag("bold", weight=700)
+            buf.create_tag("code", family="monospace", background="#00000040")
+            buf.create_tag("codeblock", family="monospace", left_margin=24, pixels_above_lines=2, wrap_mode=Gtk.WrapMode.NONE)
+            buf.create_tag("item", left_margin=26, indent=-14, pixels_above_lines=3)
+            buf.create_tag("para", pixels_above_lines=6)
+
+            def put(txt, *tags):
+                buf.insert_with_tags_by_name(buf.get_end_iter(), txt, *tags)
+
+            def inline(txt, *base):
+                for seg, st in inline_segments(txt):
+                    put(seg, *(base + ((st,) if st else ())))
+
+            for kind, body in md_blocks(text):
+                if kind in ("h1", "h2", "h3"):
+                    put(body + "\n", "h1" if kind == "h1" else "h2")
+                elif kind == "bullet":
+                    put("\u2022  ", "item"); inline(body, "item"); put("\n", "item")
+                elif kind.startswith("number:"):
+                    put(kind.split(":")[1] + ".  ", "item"); inline(body, "item"); put("\n", "item")
+                elif kind == "code":
+                    put(body + "\n", "codeblock")
+                else:
+                    inline(body, "para"); put("\n", "para")
 
     class App(Adw.Application):
         def __init__(self):
@@ -608,7 +932,14 @@ def main(argv=None):
     mp.add_argument("-y", "--yes", action="store_true", help="accept the use-at-your-own-risk warning without asking")
     gp = sub.add_parser("gui", help="graphical window")
     gp.add_argument("--screenshot-dir", metavar="DIR", help="render the README screenshots into DIR and exit")
-    sub.add_parser("info", help="known limitations")
+    for name in ("help", "man", "docs"):
+        hp = sub.add_parser(name, help="manual page for a fix" if name == "help" else argparse.SUPPRESS)
+        hp.add_argument("topic", nargs="?", help="a fix id (or a unique start of one), limitations, kernel-patch or credits")
+        hp.add_argument("--no-pager", action="store_true", help="print instead of paging")
+        hp.add_argument("--plain", action="store_true", help="no bold, no pager (for scripts)")
+    ip = sub.add_parser("info", help="known limitations (same as: help limitations)")
+    ip.add_argument("--no-pager", action="store_true")
+    ip.add_argument("--plain", action="store_true")
 
     args = ap.parse_args(argv)
     if getattr(args, "force_sub", False):
@@ -629,6 +960,8 @@ def main(argv=None):
         return cmd_menu(args, fixes)
     if cmd == "gui":
         return cmd_gui(args, fixes)
+    if cmd in ("help", "man", "docs"):
+        return cmd_help(args, fixes)
     if cmd == "info":
         return cmd_info(args, fixes)
 

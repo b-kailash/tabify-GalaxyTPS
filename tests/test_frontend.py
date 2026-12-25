@@ -87,5 +87,66 @@ class ConsentTests(unittest.TestCase):
         self.assertIn("NO WARRANTY", self.mod.WARNING_BODY)
 
 
+class DocsTests(unittest.TestCase):
+    """Every fix needs a real manual page, readable in the terminal and linked from the README."""
+
+    SECTIONS = ("## At a glance", "## What applying does", "## Removing it", "## Risks and limits")
+
+    def fix_ids(self):
+        return sorted(d for d in os.listdir(os.path.join(ROOT, "fixes")) if os.path.isdir(os.path.join(ROOT, "fixes", d)))
+
+    def test_every_fix_has_a_complete_doc(self):
+        for fid in self.fix_ids():
+            path = os.path.join(ROOT, "docs", "fixes", fid + ".md")
+            self.assertTrue(os.path.isfile(path), "missing doc for " + fid)
+            text = open(path, encoding="utf-8").read()
+            for sec in self.SECTIONS:
+                self.assertIn(sec, text, "%s lacks %r" % (fid, sec))
+            self.assertIn("`%s`" % fid, text)
+
+    def test_help_shows_each_fix_like_a_manual_page(self):
+        for fid in self.fix_ids():
+            r = subprocess.run([sys.executable, "-I", TOOL, "help", fid, "--plain"], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("TABPRO-FIXES(7)", r.stdout)
+            self.assertIn("\nAT A GLANCE\n", r.stdout)
+            self.assertNotIn("**", r.stdout)
+            self.assertNotIn("`", r.stdout)
+            self.assertNotIn("\x1b", r.stdout)
+
+    def test_help_prefix_list_and_unknown_topic(self):
+        r = subprocess.run([sys.executable, "-I", TOOL, "help", "audio", "--plain"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("Fix ID: audio-speakers", r.stdout)
+        r = subprocess.run([sys.executable, "-I", TOOL, "help"], capture_output=True, text=True)
+        for fid in self.fix_ids():
+            self.assertIn(fid, r.stdout)
+        r = subprocess.run([sys.executable, "-I", TOOL, "help", "nonsense"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2)
+
+    def test_readme_links_every_fix_doc_and_relative_links_resolve(self):
+        import re
+        readme = open(os.path.join(ROOT, "README.md"), encoding="utf-8").read()
+        for fid in self.fix_ids():
+            self.assertIn("docs/fixes/%s.md" % fid, readme)
+        docs = os.path.join(ROOT, "docs", "fixes")
+        for name in os.listdir(docs):
+            base = docs
+            for target in re.findall(r"\]\((?!https?://|#)([^)]+)\)", open(os.path.join(docs, name), encoding="utf-8").read()):
+                self.assertTrue(os.path.exists(os.path.normpath(os.path.join(base, target.split("#")[0]))),
+                                "%s links to missing %s" % (name, target))
+
+    def test_markdown_parser_handles_lists_code_and_tables(self):
+        import importlib.machinery, importlib.util
+        loader = importlib.machinery.SourceFileLoader("tabpro_fixes_docs", TOOL)
+        spec = importlib.util.spec_from_loader("tabpro_fixes_docs", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        kinds = [k for k, _ in mod.md_blocks("# T\n\n## S\n\ntext\n\n* a\n  more\n1. one\n\n```\ncode\n```\n\n| h | h2 |\n|---|---|\n| x | y |\n")]
+        self.assertEqual(kinds, ["h1", "h2", "p", "bullet", "number:1", "code", "bullet"])
+        out = mod.render_man("## Hi\n\nSome **bold** and `code`.\n", 60, color=True)
+        self.assertIn("\x1b[1mbold\x1b[0m", out)
+
+
 if __name__ == "__main__":
     unittest.main()
