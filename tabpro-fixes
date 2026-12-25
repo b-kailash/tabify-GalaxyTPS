@@ -569,7 +569,9 @@ def cmd_gui(args, fixes):
 
     class App(Adw.Application):
         def __init__(self):
-            super().__init__(application_id="io.github.tabpro_s_linux_fixes")
+            # screenshot runs use their own id so they never hand over to an already-open window
+            super().__init__(application_id="io.github.tabpro_s_linux_fixes" + (
+                ".screenshots" if getattr(args, "screenshot_dir", None) else ""))
 
         def do_activate(self):
             provider = Gtk.CssProvider()
