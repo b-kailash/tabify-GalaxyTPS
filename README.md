@@ -1,8 +1,9 @@
-# Samsung Galaxy TabPro S — Linux fixes
+# tabify-GalaxyTPS — Linux setup and fixes for the Samsung Galaxy TabPro S
 
 A small tool that lets you **pick the fixes you want** for a Samsung Galaxy TabPro S (SM-W700 / SM-W707 LTE)
 running Linux, and applies them for you — from a **touch-friendly window**, an **interactive text menu**,
-or the **command line**. Every fix can be undone.
+or the **command line**. Every fix can be undone. A **[setup wizard](docs/WIZARD.md)** also walks a fresh Fedora
+install through everything else that makes the tablet pleasant to use.
 
 Built on the community work in **[infernix/samsung_tabpro_s](https://github.com/infernix/samsung_tabpro_s)**
 (not a fork — see [UPSTREAM.md](UPSTREAM.md) for exactly what is reused and from which commit).
@@ -35,12 +36,48 @@ Built on the community work in **[infernix/samsung_tabpro_s](https://github.com/
 
 Not fixable yet (brightness on the OLED, LTE modem, cameras…): see [docs/KNOWN-LIMITATIONS.md](docs/KNOWN-LIMITATIONS.md).
 
+## Setup wizard
+
+Run **`./tabify-GalaxyTPS wizard`** after a fresh Fedora install. It takes you through 19 steps in a sensible order:
+a safety snapshot, system updates and extra software sources, the hardware fixes above (with a reboot checkpoint),
+speed-ups, optional cleanup of software you do not need, apps (VLC, Chrome, Netflix / Prime Video app windows, games), and
+touch settings (on-screen keyboard, text size, a tidy app grid). Every step explains itself, offers **options**,
+can be **previewed** without changing anything, can be **skipped**, and can be **undone**.
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/screenshots/wizard-intro.png" width="230" alt="Wizard welcome page with the machine, system and a preset choice"><br><sub>Welcome: it shows your system and asks you to accept the risk</sub></td>
+    <td align="center"><img src="docs/screenshots/wizard-repos.png" width="230" alt="A wizard step with options and Back, Skip, Preview and Apply buttons"><br><sub>Each step has options, Preview, Skip and Apply</sub></td>
+    <td align="center"><img src="docs/screenshots/wizard-remove-software.png" width="230" alt="The remove-software step with a switch for every group"><br><sub>Removals are chosen group by group</sub></td>
+  </tr>
+</table>
+
+* **Version-agnostic.** It detects `dnf5` or `dnf`, never hard-codes a Fedora release, and skips what does not apply.
+  Exercised on Fedora 45 and, in a container, Fedora 40; other releases are untested.
+* **Safe by design.** Removals are dry-run first and skipped if they would take out the desktop, network stack or kernel;
+  everything removed is recorded so it can be reinstalled.
+* **Image-based Fedora** (Silverblue, Kinoite, CoreOS): steps that need packages, a kernel module or a writable `/usr`
+  are marked not applicable; settings-only steps still work.
+* **On-screen keyboard.** You can use GNOME's built-in keyboard or the third-party *GJS OSK* extension. The extension is
+  downloaded from extensions.gnome.org at run time (it is not part of this project) and, on GNOME versions newer than it
+  lists, gets a small backed-up compatibility patch. Treat that as unofficial.
+
+```sh
+./tabify-GalaxyTPS wizard                      # graphical wizard on a desktop, text wizard otherwise
+./tabify-GalaxyTPS wizard --list               # all steps, their order and options
+./tabify-GalaxyTPS wizard --dry-run --cli      # preview everything
+./tabify-GalaxyTPS wizard --revert vlc games   # undo steps
+./tabify-GalaxyTPS help wizard                 # the full reference (also docs/WIZARD.md)
+```
+
 ## Documentation
+
+Design documents (architecture, the step contract, safety, testing, decisions): **[docs/design/](docs/design/README.md)**.
 
 Every fix has a detailed page covering the symptom, the cause, exactly what applying changes, how to check and undo it, the risks, and
 troubleshooting: **[docs/fixes/](docs/fixes/README.md)**. The same pages are built into the tool:
 
-* **Terminal:** `./tabpro-fixes help` lists them; `./tabpro-fixes help audio-speakers` shows one like a manual page (in a pager, with bold
+* **Terminal:** `./tabify-GalaxyTPS help` lists them; `./tabify-GalaxyTPS help audio-speakers` shows one like a manual page (in a pager, with bold
   headings; `--plain` for scripts).
 * **Window:** each fix has a **Details** button that opens its page, with a link to it on GitHub.
 * **Text menu:** `d 1` shows the manual page for fix 1.
@@ -71,15 +108,16 @@ Captured on a Galaxy TabPro S LTE (Fedora 45, GNOME 51, dark theme).
 
 </details>
 
-Regenerate them with `./tabpro-fixes gui --screenshot-dir docs/screenshots` (run it inside a desktop session;
-it renders the windows itself and quits).
+Regenerate them with `./tabify-GalaxyTPS gui --screenshot-dir docs/screenshots` and
+`./tabify-GalaxyTPS wizard --screenshot-dir docs/screenshots` (run them inside a desktop session; they render the windows
+themselves and quit).
 
 ## Use
 
 ```sh
-git clone https://github.com/b-kailash/samsung-tabpro-s-linux-fixes
-cd samsung-tabpro-s-linux-fixes
-./tabpro-fixes            # GUI on a desktop session, text menu otherwise
+git clone https://github.com/b-kailash/tabify-GalaxyTPS
+cd tabify-GalaxyTPS
+./tabify-GalaxyTPS            # GUI on a desktop session, text menu otherwise
 ```
 
 Requirements: Python 3. The GUI needs GTK 4 and libadwaita (`python3-gobject`; present on Fedora Workstation).
@@ -88,18 +126,18 @@ Fixes install what they need (`dkms`, `kernel-devel`, `gcc`, `iio-sensor-proxy`)
 **GUI** — a switch per fix (on = applied). Flip the ones you want, tap **Apply changes**. Root steps ask for your
 password through the standard system prompt (usable with the on-screen keyboard).
 
-**Text menu** — `./tabpro-fixes menu`: type numbers to select, `a` to apply, `r` to revert, `d 1` to read the manual page for fix 1.
+**Text menu** — `./tabify-GalaxyTPS menu`: type numbers to select, `a` to apply, `r` to revert, `d 1` to read the manual page for fix 1.
 
 **Command line**
 
 ```sh
-./tabpro-fixes list                       # status of every fix  (--json for scripts)
-./tabpro-fixes apply audio-speakers accel-rotation
-./tabpro-fixes apply --all                # every applicable fix
-./tabpro-fixes apply wifi-ath10k-firmware --dry-run
-./tabpro-fixes revert accel-rotation
-./tabpro-fixes help audio-speakers         # manual page for a fix (./tabpro-fixes help lists them)
-./tabpro-fixes info                       # known limitations
+./tabify-GalaxyTPS list                       # status of every fix  (--json for scripts)
+./tabify-GalaxyTPS apply audio-speakers accel-rotation
+./tabify-GalaxyTPS apply --all                # every applicable fix
+./tabify-GalaxyTPS apply wifi-ath10k-firmware --dry-run
+./tabify-GalaxyTPS revert accel-rotation
+./tabify-GalaxyTPS help audio-speakers         # manual page for a fix (./tabify-GalaxyTPS help lists them)
+./tabify-GalaxyTPS info                       # known limitations
 ```
 
 The tool refuses to run on anything that is not a Galaxy TabPro S (checked via DMI) unless you pass `--force`.
@@ -115,7 +153,8 @@ Each fix is a folder in `fixes/` with:
 | `apply.sh` / `revert.sh` | do / undo the change (run as root, or as your user for session-level fixes) |
 
 Add a folder with those four files and it shows up in every front end. `lib/common.sh` has shared helpers.
-Run the tests with `python3 -I tests/test_frontend.py`.
+Wizard steps are folders under `steps/` built the same way (see [docs/WIZARD.md](docs/WIZARD.md)).
+Run the tests with `python3 -m unittest discover -s tests`.
 
 ## Licensing
 

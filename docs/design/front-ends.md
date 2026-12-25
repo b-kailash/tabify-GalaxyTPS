@@ -1,0 +1,46 @@
+# Front ends
+
+All front ends sit on the same core: `load_fixes()`, `detect()`, `run_fix()`. None contains system-changing logic.
+
+| Front end | Command | Best for |
+|---|---|---|
+| Window (fixes) | `tabify-GalaxyTPS gui` (default on a desktop) | choosing hardware fixes with switches |
+| Window (wizard) | `tabify-GalaxyTPS wizard` | guided setup on the tablet itself |
+| Text menu | `tabify-GalaxyTPS menu` | a terminal or SSH session |
+| Text wizard | `tabify-GalaxyTPS wizard --cli` | guided setup without a desktop |
+| Command line | `list`, `apply`, `revert`, `info`, `help` | scripts and automation |
+
+## Window
+
+GTK 4 with libadwaita, written for touch: large rows, large buttons, and layouts that survive the desktop text scale of 1.5 used on the
+tablet. Elevation uses `pkexec`, so the system's own password dialog appears (it works with the on-screen keyboard). Steps run in a worker
+thread; output is posted back with `GLib.idle_add`. A risk dialog must be accepted before anything changes. If GTK 4 or libadwaita is
+missing, the program falls back to the text menu and says why.
+
+Switches in the fix window show the *state* (on = applied). Flipping a switch queues a change; the button then reads "Apply N changes".
+This model was chosen after the first version, which used buttons per fix, confused people about what was pending.
+
+## Text menu and wizard
+
+Plain `input()` loops with no dependencies. Numbers select, letters act (`a` apply, `r` revert, `d N` details). The text wizard prompts per
+step; non-interactive runs require `--yes` because the risk confirmation cannot be skipped silently.
+
+## Documentation viewer
+
+Per-fix pages in `docs/fixes/*.md` and the wizard reference `docs/WIZARD.md` are shown by one small Markdown-subset renderer
+(headings, lists, code blocks, inline code, bold, links, tables as text). In the terminal it uses a pager with bold headings
+(`--plain` for scripts); in the window it uses a text view with the same tags. Supporting only the subset the docs use keeps the viewer
+dependency-free; a test checks that every fix has a page and the wizard page names every step.
+
+## Screenshots
+
+`gui --screenshot-dir` and `wizard --screenshot-dir` build the windows, walk through a fixed sequence of pages and render each to a PNG
+with `Gtk.Snapshot`, then quit. This avoids a screen-capture tool and works on Wayland. Rendering races a freshly shown page, so each
+page is retried a few times; even so, an occasional page is missed and the run must be repeated (observed once in four runs). The
+screenshots in the README were produced on the tablet this way.
+
+## Accessibility and touch notes
+
+* Minimum row height about 52 px, buttons at least 52 px high, and no hover-only controls.
+* No information is carried by colour alone: statuses are words ("Already applied", "Not applicable").
+* Text uses the system font and scale; nothing is hard-coded in pixels except button heights.

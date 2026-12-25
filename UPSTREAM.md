@@ -23,3 +23,12 @@ To update the audio fix to a newer upstream version, copy upstream's `audio/` di
   `st_accel_acpi_match[]` in `drivers/iio/accel/st_accel_i2c.c`. That is all the DKMS module here does,
   so once it is merged the `accel-rotation` module becomes unnecessary (the mounting-matrix rule stays).
 * **infernix/samsung_tabpro_s:** the LTE product-name check (`lte-product-name.diff`).
+
+## Third-party software the wizard can download (not bundled)
+
+| Project | Used for | How |
+|---|---|---|
+| [Vishram1123/gjs-osk](https://github.com/Vishram1123/gjs-osk) (GPL) | Optional touch-friendly on-screen keyboard | Downloaded from extensions.gnome.org only if you choose it in the wizard; never shipped in this repository. On newer GNOME versions the wizard applies a small, backed-up compatibility patch locally. |
+| [RPM Fusion](https://rpmfusion.org/), [Flathub](https://flathub.org/) | Codecs, Intel video decoding, more apps | Optional software sources added by the wizard from their own servers. |
+| [Google Chrome](https://www.google.com/chrome/) | Netflix / Prime Video app windows | Optional; the official package is downloaded from Google by the wizard. |
+

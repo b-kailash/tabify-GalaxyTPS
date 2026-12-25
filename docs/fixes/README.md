@@ -2,7 +2,7 @@
 
 One page per fix. The same pages are available inside the tool:
 
-* **Terminal:** `tabpro-fixes help` lists them and `tabpro-fixes help <id>` shows one like a manual page.
+* **Terminal:** `tabify-GalaxyTPS help` lists them and `tabify-GalaxyTPS help <id>` shows one like a manual page.
 * **Window:** every fix has a **Details** button next to its switch.
 
 * [`audio-speakers`](audio-speakers.md): silent internal speakers (ALC298 amplifier init).

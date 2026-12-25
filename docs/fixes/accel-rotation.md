@@ -8,7 +8,7 @@ Fix ID: `accel-rotation`
 * **Needs root:** yes.
 * **Reboot needed:** no. Rotation works as soon as it finishes.
 * **Category:** hardware.
-* **Reversible:** yes (`tabpro-fixes revert accel-rotation`).
+* **Reversible:** yes (`tabify-GalaxyTPS revert accel-rotation`).
 * **Tested on:** Galaxy TabPro S LTE (SM-W707), Fedora 45, kernel 7.3, GNOME 51 on Wayland, Secure Boot off.
 * **Temporary:** a ready-made kernel patch exists in `docs/kernel-patch/`. Once Linux merges it, this fix is no longer needed.
 
@@ -67,7 +67,7 @@ the orientation rule file exists. With no `SMO8A80` device it shows "not applica
 
 ## Removing it
 
-`tabpro-fixes revert accel-rotation` unloads the module, removes it from DKMS, deletes the source directory and the orientation rule,
+`tabify-GalaxyTPS revert accel-rotation` unloads the module, removes it from DKMS, deletes the source directory and the orientation rule,
 refreshes the hardware database and restarts `iio-sensor-proxy`. The packages it installed are left in place, since other software may
 use them.
 

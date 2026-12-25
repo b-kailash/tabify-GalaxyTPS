@@ -1,7 +1,7 @@
 # shared by detect/apply/revert
 ATH_DIR=/lib/firmware/ath10k/QCA6174/hw3.0
 ATH_FILES="board.bin firmware-4.bin"
-ATH_BACKUP=/var/lib/tabpro-fixes/ath10k-backup
+ATH_BACKUP=/var/lib/tabify-GalaxyTPS/ath10k-backup
 UPSTREAM_COMMIT=151ea1dd1f25632b04e611cf8fd77dc6c5826d7f
 UPSTREAM_URL=https://raw.githubusercontent.com/infernix/samsung_tabpro_s/$UPSTREAM_COMMIT/ath10k/QCA6174/hw3.0
 has_qca6174() {

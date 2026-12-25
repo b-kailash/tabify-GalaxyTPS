@@ -1,0 +1,55 @@
+# Testing
+
+Testing has four levels, because the changes cannot all be tried safely on the machine they target.
+
+## 1. Unit tests (`python3 -m unittest discover -s tests`)
+
+30 tests, about 1.6 seconds, no root and no network.
+
+* `tests/test_frontend.py` (14): fix discovery and metadata, `parse_conf`, the command line, dry runs, help pages, the Markdown renderer,
+  the risk warning, and a privacy scan of tracked files.
+* `tests/test_wizard.py` (16): every step has its four files and they pass `bash -n`; config keys and option syntax; phases and order;
+  **no hard-coded Fedora release numbers**; the keyboard extension is never stored in the repository; `remove-software` uses
+  `plan_remove` and records what it removes; options and preview reach scripts as environment variables; image-based handling; `wizard
+  --list` shows every step; unattended runs require `--yes`; `docs/WIZARD.md` names every step; `help wizard` works.
+
+These tests check structure and contracts, not the effects of the scripts.
+
+## 2. Container tests (Podman, Fedora 45 with `dnf5` and Fedora 40 with `dnf4`)
+
+Used for everything that needs root, because the tablet's passwordless sudo was temporary.
+
+* `dnf-settings`: apply and revert, including a pre-existing conflicting line.
+* `repos`: a real install and revert of the RPM Fusion release package.
+* `remove-software`: a real removal of two packages, recorded, then reinstalled by revert; the protected-package guard on four core
+  packages and one ordinary package.
+* The full wizard in preview mode (`--yes --preset recommended --dry-run`) on both releases, with every step reporting a sensible state
+  (steps that need a device, a desktop or Btrfs report "not applicable").
+
+Containers cannot test the kernel module, services, GRUB, Btrfs snapshots or a desktop session.
+
+## 3. On the tablet (user-level steps)
+
+Run as the normal user in a real GNOME 51 Wayland session: previews of `indexing`, `display`, `app-grid`, `on-screen-keyboard` and
+`streaming`; status detection for every step; and a **real** apply and revert of `app-grid`, which left the layout, the folders and their
+contents identical to before. The window wizard was rendered and its screenshots reviewed.
+
+## 4. Results and honest gaps
+
+| Area | Status |
+|---|---|
+| Unit tests | 30 of 30 pass |
+| Wizard preview, Fedora 45 and 40 containers | pass |
+| Root steps, containers | `dnf-settings`, `repos`, `remove-software` verified for real |
+| Root steps, on the tablet through the wizard | **not run end to end** (they were done by hand earlier in a prior session) |
+| `snapshot`, `smt`, `power-profile`, `disable-services`, `browsers`, `vlc`, `games` | preview and code review only |
+| Keyboard extension, real install through the wizard | **not exercised**; the preview contacted the download site and warned correctly |
+| Fedora releases other than 45 and 40 | untested |
+| Image-based Fedora | logic tested with a fake; **never run on a real Silverblue or Kinoite** |
+| Non-LTE model SM-W700 | untested |
+
+## Adding tests
+
+Put a case in `tests/test_wizard.py` for any new contract rule. Test the shell with a container where possible: mount the repository
+read-only, copy it, and run the script with `TABPRO_*` variables set. Prefer asserting on the recorded state (marker files, package
+lists) rather than on log text.

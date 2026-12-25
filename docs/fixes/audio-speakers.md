@@ -8,7 +8,7 @@ Fix ID: `audio-speakers`
 * **Needs root:** yes (the tool asks for your password).
 * **Reboot needed:** no. The speakers work as soon as the service has started, and again after every boot.
 * **Category:** hardware.
-* **Reversible:** yes (`tabpro-fixes revert audio-speakers`).
+* **Reversible:** yes (`tabify-GalaxyTPS revert audio-speakers`).
 * **Tested on:** Galaxy TabPro S LTE (SM-W707), Fedora 45, kernel 7.3, PipeWire.
 * **Credit:** the sequence, the helper and the installer are the work of the people behind infernix/samsung_tabpro_s (see Credits).
 
@@ -62,7 +62,7 @@ exists and is executable, and the `tabpro-audio-amp.service` unit is enabled. If
 
 ## Removing it
 
-`tabpro-fixes revert audio-speakers` stops and disables the service, deletes the four files above, and reloads systemd. The speakers
+`tabify-GalaxyTPS revert audio-speakers` stops and disables the service, deletes the four files above, and reloads systemd. The speakers
 are expected to go silent again after the next reboot, as they were before. Nothing else is changed.
 
 ## Checking that it works
@@ -87,10 +87,10 @@ A successful run logs: `Applied 280 coefficient writes from sequence 33 through 
 
 ## Troubleshooting
 
-* **"not a Galaxy TabPro S; refusing to write amplifier registers":** the hardware check failed. Run `tabpro-fixes info` to see what
+* **"not a Galaxy TabPro S; refusing to write amplifier registers":** the hardware check failed. Run `tabify-GalaxyTPS info` to see what
   was detected. Do not use `--force` unless you are certain this is the right board.
 * **Service failed:** read `journalctl -u tabpro-audio-amp.service -b`. A missing `/dev/snd/hwC0D0` means the codec did not come up.
-* **Silent after an update:** run `tabpro-fixes list`. If it shows "applied", restart the service as above.
+* **Silent after an update:** run `tabify-GalaxyTPS list`. If it shows "applied", restart the service as above.
 
 ## Credits and sources
 

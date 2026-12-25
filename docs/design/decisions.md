@@ -1,0 +1,46 @@
+# Decisions
+
+Each entry: the choice, the reason, and what was rejected.
+
+**1. A new repository instead of a fork of the upstream work.** Upstream is a 2016 snapshot of a personal fix. The owner wanted their
+own project that credits upstream (`UPSTREAM.md` lists exactly what is reused and at which commit). *Rejected:* a fork, because the
+history and scope are different.
+
+**2. Fixes as folders of shell scripts behind one contract.** Easy to read, audit and run by hand; any front end can drive them.
+*Rejected:* one monolithic installer (no choice) and Python for system changes (harder for users to audit).
+
+**3. Detection by marker, unprivileged.** `detect.sh` runs as the user, so state lives in readable markers. *Cost:* a change made by hand
+shows as not applied. *Accepted* because re-applying is idempotent.
+
+**4. The wizard is built on the same contract.** Steps are the same shape as fixes, with options and a phase added. One runner, one set
+of docs tooling, one test style. *Rejected:* a separate wizard engine.
+
+**5. Version-agnostic by detection, not tables.** The package manager, GNOME version, available schemas and tools are detected at run
+time; no release numbers appear in steps (a test enforces it). *Rejected:* a per-release compatibility matrix, which would rot.
+
+**6. Preview is the step's own code in a no-change mode.** More honest than printing a command line. *Cost:* every script must honour
+`TABPRO_DRY_RUN`; helpers do most of it.
+
+**7. Every removal is dry-run planned, grouped and recorded.** Chosen after finding that one unsafe package would otherwise veto the
+whole removal. Revert reinstalls the recorded list.
+
+**8. The third-party keyboard is offered but never bundled.** First the project excluded it (it did not work on GNOME 51). After the
+owner got it working with a small patch, it was added as an *option*, downloaded at run time from its official source, with the patch
+applied locally and clearly flagged unofficial. *Rejected:* vendoring it (licence and maintenance burden) and making it the default.
+
+**9. Leave device-specific system configuration out.** The author's NAS mount and `fstab` entry, account setup and streaming-channel
+lists are personal; they are not in the project. Live TV playlists were excluded deliberately.
+
+**10. A global `--force` for the hardware guard.** Placed before the subcommand so it cannot be passed by accident inside a step.
+
+**11. No telemetry, no accounts, no network except downloads.** Matches the safety goal and the privacy rules.
+
+**12. The Wi-Fi fix is kept though usually unnecessary.** It preserves the upstream note and may matter on other releases; the page says
+so plainly. Upstream's "delete everything else in `/lib/firmware`" advice is not followed.
+
+**13. Name.** The project was called `tabpro-fixes`. It is now `tabify-GalaxyTPS`. Files installed on a tablet by earlier versions
+(`tabpro-audio-amp.service`, `tabpro-hda-coef-replay`, the hwdb rule) kept their names, so existing installs remain detectable and
+revertable. Internal `TABPRO_*` variables also kept their names.
+
+**14. No automatic reboot continuation.** The wizard offers a reboot and the user starts it again. A resume-after-login service would add
+a persistent system change for a one-off convenience.

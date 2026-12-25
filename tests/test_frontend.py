@@ -3,7 +3,7 @@ import json, os, subprocess, sys, unittest
 sys.dont_write_bytecode = True   # keep the tree free of .pyc files (they embed local paths)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TOOL = os.path.join(ROOT, "tabpro-fixes")
+TOOL = os.path.join(ROOT, "tabify-GalaxyTPS")
 
 
 def run(*args):
@@ -60,8 +60,8 @@ class ConsentTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         import importlib.machinery, importlib.util, types
-        loader = importlib.machinery.SourceFileLoader("tabpro_fixes", TOOL)
-        spec = importlib.util.spec_from_loader("tabpro_fixes", loader)
+        loader = importlib.machinery.SourceFileLoader("tabify_core", TOOL)
+        spec = importlib.util.spec_from_loader("tabify_core", loader)
         cls.mod = importlib.util.module_from_spec(spec)
         loader.exec_module(cls.mod)
         cls.ns = types.SimpleNamespace
@@ -138,8 +138,8 @@ class DocsTests(unittest.TestCase):
 
     def test_markdown_parser_handles_lists_code_and_tables(self):
         import importlib.machinery, importlib.util
-        loader = importlib.machinery.SourceFileLoader("tabpro_fixes_docs", TOOL)
-        spec = importlib.util.spec_from_loader("tabpro_fixes_docs", loader)
+        loader = importlib.machinery.SourceFileLoader("tabify_docs", TOOL)
+        spec = importlib.util.spec_from_loader("tabify_docs", loader)
         mod = importlib.util.module_from_spec(spec)
         loader.exec_module(mod)
         kinds = [k for k, _ in mod.md_blocks("# T\n\n## S\n\ntext\n\n* a\n  more\n1. one\n\n```\ncode\n```\n\n| h | h2 |\n|---|---|\n| x | y |\n")]

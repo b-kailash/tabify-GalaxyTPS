@@ -10,7 +10,7 @@ Fix ID: `wifi-ath10k-firmware`
 * **Reboot needed:** yes. The firmware is read when the Wi-Fi driver starts.
 * **Needs network:** yes, to download two files.
 * **Category:** hardware.
-* **Reversible:** yes (`tabpro-fixes revert wifi-ath10k-firmware`).
+* **Reversible:** yes (`tabify-GalaxyTPS revert wifi-ath10k-firmware`).
 
 ## Do you need this?
 
@@ -36,7 +36,7 @@ hardware revision 3.0.
 2. Installs `curl` with `dnf5` if missing.
 3. Downloads `board.bin` and `firmware-4.bin` from upstream's repository at a pinned commit (151ea1d).
 4. Checks both against stored SHA-256 sums (`fixes/wifi-ath10k-firmware/files.sha256`). On any mismatch it stops and changes nothing.
-5. For each file already present but different, saves a copy in `/var/lib/tabpro-fixes/ath10k-backup/`. A file that already matches
+5. For each file already present but different, saves a copy in `/var/lib/tabify-GalaxyTPS/ath10k-backup/`. A file that already matches
    is left alone (for example if you installed it by hand earlier).
 6. Installs the files into `/lib/firmware/ath10k/QCA6174/hw3.0/` with mode 0644.
 
@@ -55,7 +55,7 @@ applicable".
 
 ## Removing it
 
-`tabpro-fixes revert wifi-ath10k-firmware` puts back any file it had backed up and removes the other. Fedora's own firmware files
+`tabify-GalaxyTPS revert wifi-ath10k-firmware` puts back any file it had backed up and removes the other. Fedora's own firmware files
 (the compressed `.xz` files, including `firmware-6.bin.xz` and `board-2.bin.xz`) are never touched, so Wi-Fi keeps working on them.
 
 ## Checking that it works
@@ -80,7 +80,7 @@ not the files from this fix.
 
 * **"checksum mismatch; nothing was changed":** the download was corrupted or the upstream file changed. Try again; nothing was installed.
 * **Download failed:** check the network and that GitHub is reachable.
-* **Wi-Fi broken after applying:** run `tabpro-fixes revert wifi-ath10k-firmware` and reboot.
+* **Wi-Fi broken after applying:** run `tabify-GalaxyTPS revert wifi-ath10k-firmware` and reboot.
 
 ## Credits and sources
 

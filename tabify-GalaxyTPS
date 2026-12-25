@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""tabpro-fixes - pick and apply Linux fixes for the Samsung Galaxy TabPro S.
+"""tabify-GalaxyTPS - pick and apply Linux fixes for the Samsung Galaxy TabPro S.
 
 Three ways to use it:
-    tabpro-fixes                 GUI if a desktop session is available, else the text menu
-    tabpro-fixes gui             touch-friendly window (GTK4 + libadwaita)
-    tabpro-fixes menu            interactive text menu
-    tabpro-fixes list            show every fix and whether it is applied
-    tabpro-fixes apply ID...     apply fixes   (--all for every applicable one)
-    tabpro-fixes revert ID...    undo fixes
-    tabpro-fixes help [TOPIC]    manual page for a fix (like man); no TOPIC lists them
-    tabpro-fixes info            known limitations (things with no fix yet)
+    tabify-GalaxyTPS                 GUI if a desktop session is available, else the text menu
+    tabify-GalaxyTPS gui             touch-friendly window (GTK4 + libadwaita)
+    tabify-GalaxyTPS menu            interactive text menu
+    tabify-GalaxyTPS list            show every fix and whether it is applied
+    tabify-GalaxyTPS apply ID...     apply fixes   (--all for every applicable one)
+    tabify-GalaxyTPS revert ID...    undo fixes
+    tabify-GalaxyTPS help [TOPIC]    manual page for a fix (like man); no TOPIC lists them
+    tabify-GalaxyTPS info            known limitations (things with no fix yet)
+    tabify-GalaxyTPS wizard          step-by-step setup of a fresh Fedora install (GUI or text)
 
 Each fix lives in fixes/<id>/ with fix.conf, detect.sh, apply.sh and revert.sh.
 detect.sh exit codes: 0 = applied, 1 = not applied, 2 = not applicable here.
@@ -26,11 +27,12 @@ import textwrap
 import threading
 
 ROOT = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, ROOT)
 FIXES_DIR = os.path.join(ROOT, "fixes")
 LIB_DIR = os.path.join(ROOT, "lib")
 LIMITS_FILE = os.path.join(ROOT, "docs", "KNOWN-LIMITATIONS.md")
 DOCS_DIR = os.path.join(ROOT, "docs")
-REPO_URL = "https://github.com/b-kailash/samsung-tabpro-s-linux-fixes"
+REPO_URL = "https://github.com/b-kailash/tabify-GalaxyTPS"
 
 APPLIED, NOT_APPLIED, NOT_APPLICABLE, ERROR = "applied", "not applied", "n/a", "error"
 
@@ -70,6 +72,8 @@ def doc_topics(fixes):
     topics = [(f.id, f.title, doc_path(f.id), doc_url(f.id)) for f in fixes]
     topics += [
         ("limitations", "Known limitations (no fix available)", LIMITS_FILE, REPO_URL + "/blob/main/docs/KNOWN-LIMITATIONS.md"),
+        ("wizard", "The setup wizard: every step, its options and how to undo it", os.path.join(DOCS_DIR, "WIZARD.md"),
+         REPO_URL + "/blob/main/docs/WIZARD.md"),
         ("kernel-patch", "Kernel patch for the accelerometer", os.path.join(DOCS_DIR, "kernel-patch", "README.md"),
          REPO_URL + "/blob/main/docs/kernel-patch/README.md"),
         ("credits", "Upstream work and credits", os.path.join(ROOT, "UPSTREAM.md"), REPO_URL + "/blob/main/UPSTREAM.md"),
@@ -274,13 +278,13 @@ def find_topic(fixes, name):
 def cmd_help(args, fixes):
     topics = doc_topics(fixes)
     if not args.topic:
-        print("tabpro-fixes help TOPIC   - read the manual page for a fix\n")
+        print("tabify-GalaxyTPS help TOPIC   - read the manual page for a fix\n")
         print("Fix pages:")
         for t in topics:
             if t[0] == "limitations":
                 print("\nOther pages:")
             print("  %-22s %s" % (t[0], t[1]))
-        print("\nExamples:\n  tabpro-fixes help audio-speakers\n  tabpro-fixes help limitations   (same as: tabpro-fixes info)")
+        print("\nExamples:\n  tabify-GalaxyTPS help audio-speakers\n  tabify-GalaxyTPS help limitations   (same as: tabify-GalaxyTPS info)")
         return 0
     topic = find_topic(fixes, args.topic)
     if topic is None:
@@ -381,7 +385,7 @@ def hardware_check():
 
 
 def invoking_user():
-    """The non-root user the fixes are for (handles `sudo tabpro-fixes`)."""
+    """The non-root user the fixes are for (handles `sudo tabify-GalaxyTPS`)."""
     if os.environ.get("SUDO_USER"):
         return pwd.getpwnam(os.environ["SUDO_USER"])
     if os.environ.get("PKEXEC_UID"):
@@ -391,13 +395,15 @@ def invoking_user():
 
 def script_env(fix):
     user = invoking_user()
-    return {
+    env = {
         "TABPRO_FIX_DIR": fix.path,
         "TABPRO_LIB": LIB_DIR,
         "TABPRO_USER": user.pw_name,
         "TABPRO_UID": str(user.pw_uid),
         "TABPRO_HOME": user.pw_dir,
     }
+    env.update(getattr(fix, "extra_env", {}))        # wizard options, TABPRO_DRY_RUN
+    return env
 
 
 # ----------------------------------------------------------------------------
@@ -478,7 +484,7 @@ def cmd_list(args, fixes):
         print("%s %-16s %-12s %s" % (mark[r["status"]], r["id"], r["status"], r["title"]))
         print("    %s" % r["summary"])
     print("\n[x] applied   [ ] not applied   [-] not applicable here   [?] could not check")
-    print("Read the details of a fix with:  tabpro-fixes help <id>")
+    print("Read the details of a fix with:  tabify-GalaxyTPS help <id>")
     return 0
 
 
@@ -495,7 +501,7 @@ def cmd_apply_revert(action, args, fixes):
         targets = [f for f in fixes if detect(f) != NOT_APPLICABLE]
     else:
         if not args.ids:
-            sys.exit("give one or more fix ids, or --all (see: tabpro-fixes list)")
+            sys.exit("give one or more fix ids, or --all (see: tabify-GalaxyTPS list)")
         targets = find_fixes(args.ids, fixes)
     if not any(detect(f) != NOT_APPLICABLE for f in targets):
         print("Nothing to do.")
@@ -755,7 +761,7 @@ def cmd_gui(args, fixes):
                 return False
             GLib.idle_add(done)
 
-        # -- documentation screenshots (tabpro-fixes gui --screenshot-dir DIR) --
+        # -- documentation screenshots (tabify-GalaxyTPS gui --screenshot-dir DIR) --
         @staticmethod
         def snap(widget, path, scale=2):
             """Render a mapped window to a PNG, without needing compositor permissions."""
@@ -894,7 +900,7 @@ def cmd_gui(args, fixes):
     class App(Adw.Application):
         def __init__(self):
             # screenshot runs use their own id so they never hand over to an already-open window
-            super().__init__(application_id="io.github.tabpro_s_linux_fixes" + (
+            super().__init__(application_id="io.github.tabify_GalaxyTPS" + (
                 ".screenshots" if getattr(args, "screenshot_dir", None) else ""))
 
         def do_activate(self):
@@ -915,7 +921,7 @@ def cmd_gui(args, fixes):
 
 # ----------------------------------------------------------------------------
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="tabpro-fixes", description="Fixes for the Samsung Galaxy TabPro S on Linux.")
+    ap = argparse.ArgumentParser(prog="tabify-GalaxyTPS", description="Fixes for the Samsung Galaxy TabPro S on Linux.")
     ap.add_argument("--force", action="store_true", help="skip the 'is this a TabPro S' hardware guard and re-run applied fixes")
     sub = ap.add_subparsers(dest="cmd")
 
@@ -937,6 +943,16 @@ def main(argv=None):
         hp.add_argument("topic", nargs="?", help="a fix id (or a unique start of one), limitations, kernel-patch or credits")
         hp.add_argument("--no-pager", action="store_true", help="print instead of paging")
         hp.add_argument("--plain", action="store_true", help="no bold, no pager (for scripts)")
+    wp = sub.add_parser("wizard", help="step-by-step setup of a fresh Fedora install")
+    wp.add_argument("--cli", action="store_true", help="use the text wizard even when a desktop is available")
+    wp.add_argument("--preset", choices=("recommended", "minimal"), help="run unattended with a preset (needs --yes)")
+    wp.add_argument("-y", "--yes", action="store_true", help="accept the use-at-your-own-risk warning without asking")
+    wp.add_argument("--dry-run", action="store_true", help="preview every step, change nothing")
+    wp.add_argument("--list", action="store_true", help="list the steps, their order and options")
+    wp.add_argument("--only", metavar="ID,ID", help="run only these steps")
+    wp.add_argument("--skip", metavar="ID,ID", help="leave these steps out")
+    wp.add_argument("--revert", nargs="+", metavar="ID", help="undo these steps")
+    wp.add_argument("--screenshot-dir", metavar="DIR", help="render the README screenshots into DIR and exit")
     ip = sub.add_parser("info", help="known limitations (same as: help limitations)")
     ip.add_argument("--no-pager", action="store_true")
     ip.add_argument("--plain", action="store_true")
@@ -964,6 +980,9 @@ def main(argv=None):
         return cmd_help(args, fixes)
     if cmd == "info":
         return cmd_info(args, fixes)
+    if cmd == "wizard":
+        import wizard
+        return wizard.cmd_wizard(sys.modules[__name__], args, fixes)
 
 
 if __name__ == "__main__":
