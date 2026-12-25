@@ -66,7 +66,8 @@ def main():
         if not os.path.exists(state):
             print("  no saved layout")
             return 0
-        saved = json.load(open(state))
+        with open(state) as fh:
+            saved = json.load(fh)
         if dry:
             print("  [preview] would restore the previous app grid layout")
             return 0
@@ -106,7 +107,8 @@ def main():
         f = Gio.Settings.new_with_path(FOLDER_SCHEMA, FOLDER_PATH % fid)
         saved["folders"][fid] = {"apps": list(f.get_value("apps").unpack())}
     if not os.path.exists(state):
-        json.dump(saved, open(state, "w"))
+        with open(state, "w") as fh:
+            json.dump(saved, fh)
     for fid, ids in plan_folders.items():
         if fid not in children:
             children.append(fid)

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 . "$TABPRO_LIB/common.sh"; need_root; pm_require
 sel=$(opt groups "vm,installer,crash,storage,gpufw")
-mkdir -p "$SYS_STATE"; rec="$SYS_STATE/removed-packages.txt"
+rec="$SYS_STATE/removed-packages.txt"
 
 # Package names (exact) or ^regex entries per group. Names absent from this system are ignored.
 group_pkgs() {
@@ -26,35 +26,54 @@ installed_matching() {      # words or ^regexes -> installed package names (neve
     done | sort -u || true
 }
 
-all_pkgs=""; all_plan=""
+err=$(mktemp); trap 'rm -f "$err"' EXIT
+# Candidates per group, and all of them together.
+cands=""; declare -A gcand
 for g in $(echo "$sel" | tr ',' ' '); do
-    cand=$(installed_matching "$(group_pkgs "$g")")
-    if [ -z "$cand" ]; then log "[$g] nothing installed from this group"; continue; fi
-    log "[$g] checking: $(echo $cand)"
-    if plan=$(plan_remove $cand 2>/tmp/tabpro-plan.err); then
-        n=$(printf '%s\n' "$plan" | grep -c .)
-        log "[$g] OK, would remove $n package(s)"
-        all_pkgs="$all_pkgs $cand"; all_plan="$all_plan"$'\n'"$plan"
-    else
-        warn "[$g] SKIPPED: removing it would also remove protected software ($(sed -n 's/^PROTECTED://p' /tmp/tabpro-plan.err))"
-    fi
+    c=$(installed_matching "$(group_pkgs "$g")")
+    if [ -z "$c" ]; then log "[$g] nothing installed from this group"; continue; fi
+    gcand[$g]="$c"; cands="$cands"$'\n'"$c"
 done
-rm -f /tmp/tabpro-plan.err
-all_pkgs=$(printf '%s\n' $all_pkgs | sort -u | tr '\n' ' ')
-if [ -z "${all_pkgs// /}" ]; then log "nothing to remove"
+all_pkgs=$(printf '%s\n' $cands | sort -u | tr '\n' ' ')
+
+all_plan=""
+if [ -z "${all_pkgs// /}" ]; then
+    log "nothing to remove"
+else
+    # 1. Plan the whole selection ONCE. If it is safe, that plan is exactly what will be removed and recorded.
+    log "checking the whole selection with one dry run: $(echo $all_pkgs)"
+    if all_plan=$(plan_remove $all_pkgs 2>"$err"); then
+        log "OK, would remove $(printf '%s\n' "$all_plan" | grep -c .) package(s) in total"
+    else
+        # 2. Blocked: find out which groups are responsible, skip them, and plan the survivors together.
+        warn "the combined removal is blocked ($(sed -n 's/^PROTECTED://p' "$err" | head -1)); checking group by group"
+        all_pkgs=""
+        for g in "${!gcand[@]}"; do
+            if plan_remove ${gcand[$g]} >/dev/null 2>"$err"; then
+                log "[$g] OK"; all_pkgs="$all_pkgs ${gcand[$g]}"
+            else
+                warn "[$g] SKIPPED: removing it would also remove protected software ($(sed -n 's/^PROTECTED://p' "$err"))"
+            fi
+        done
+        all_pkgs=$(printf '%s\n' $all_pkgs | sort -u | tr '\n' ' ')
+        all_plan=""
+        if [ -n "${all_pkgs// /}" ]; then
+            all_plan=$(plan_remove $all_pkgs 2>"$err") || die "the remaining groups together would take out protected software ($(sed -n 's/^PROTECTED://p' "$err")); nothing was removed. Choose fewer groups."
+        fi
+    fi
+fi
+
+if [ -z "${all_pkgs// /}" ] || [ -z "$all_plan" ]; then
+    log "nothing to remove"
 else
     # keep a few handy tools that other removals may otherwise drag out as unused dependencies
-    for k in smartmontools nm-connection-editor tmux; do pkg_installed "$k" && [ "$DRY" != 1 ] && pkg_mark_user "$k"; done
-    log "re-checking the combined list before removing"
-    if ! plan_remove $all_pkgs >/dev/null 2>/tmp/tabpro-plan.err; then
-        rm -f /tmp/tabpro-plan.err; die "the combined removal would take out protected software; nothing was removed. Choose fewer groups."
-    fi
-    rm -f /tmp/tabpro-plan.err
+    for k in smartmontools nm-connection-editor tmux; do pkg_installed "$k" && pkg_mark_user "$k"; done
     log "removing: $all_pkgs"
     if [ "$DRY" = 1 ]; then log "[preview] full plan:"; printf '%s\n' "$all_plan" | sort -u | grep . | sed 's/^/      /'
     else
+        ensure_state
         printf '%s\n' "$all_plan" | sort -u | grep . >> "$rec"; sort -u -o "$rec" "$rec"
-        "$PM" remove -y $all_pkgs
+        pkg_remove $all_pkgs
     fi
 fi
 if [ "$(opt flatpak_unused yes)" = yes ] && have flatpak; then

@@ -17,6 +17,10 @@
 
 * One password prompt per root step in the window.
 * Detection by marker: manual changes made before the wizard show as not applied.
+* Reverts of `vlc`, `browsers` and `repos` only remove what the wizard itself installed. A system set up by an older wizard version has
+  no marker, so those packages stay on revert.
+* The speed-up from planning removals once (one dnf run instead of one per group plus one) is expected, not measured, because the
+  root steps have not been timed on the tablet.
 * The wizard does not resume itself after a reboot.
 * `app-grid` depends on GNOME Shell's behaviour when re-flowing the grid; the step verifies and retries but cannot prevent a later
   re-flow by the shell.

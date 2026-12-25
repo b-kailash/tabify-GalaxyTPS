@@ -34,9 +34,14 @@ fi
 python3 -I - "$dir/metadata.json" "$major" <<'PY'
 import json, sys
 p, major = sys.argv[1], sys.argv[2]
-d = json.load(open(p)); v = d.setdefault("shell-version", [])
+with open(p) as fh:
+    d = json.load(fh)
+v = d.setdefault("shell-version", [])
 if major not in v:
-    v.append(major); json.dump(d, open(p, "w"), indent=2); print("  added GNOME %s to the extension's supported versions" % major)
+    v.append(major)
+    with open(p, "w") as fh:
+        json.dump(d, fh, indent=2)
+    print("  added GNOME %s to the extension's supported versions" % major)
 PY
 chown -R "$TABPRO_USER" "$SD" "$dir" 2>/dev/null || true
 cur=$(gs_get org.gnome.shell enabled-extensions)

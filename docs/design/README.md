@@ -25,7 +25,7 @@ change the code, add a step or a fix, port it to another device, or judge whethe
 
 ## Non-goals
 
-* Supporting other devices. Hardware fixes refuse to run elsewhere (override with `--force`, at your own risk).
+* Supporting other devices. Hardware fixes refuse to run elsewhere (override with `--force`, at your own risk); the wizard's other steps do run on any Fedora machine.
 * Supporting other distributions. The package steps assume `dnf`/`dnf5`; the hardware fixes are plain scripts and could be ported.
 * Replacing the kernel work. The accelerometer fix is a stopgap for a kernel patch that is drafted in `docs/kernel-patch/`.
 * Bundling third-party software. Anything not written for this project is downloaded at run time from its own source, or credited in

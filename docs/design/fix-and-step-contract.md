@@ -89,8 +89,27 @@ Source it with `. "$TABPRO_LIB/common.sh"`. It enables `set -euo pipefail`.
 * **Options and preview:** `opt NAME DEFAULT`, `has_item "a,b" a`, `run CMD...` (executes or prints), `DRY`.
 * **Desktop session:** `as_user CMD...`, `gs_has SCHEMA KEY`, `gs_get`, `gs_set`, `gnome_shell_major`, `user_state_dir`, `SYS_STATE`.
 * **Safe removal:** `plan_remove PKG...` prints the packages dnf would remove and returns non-zero if the plan touches a protected
-  package or is empty. `PROTECTED_RE` lists the protected names.
+  package or is empty. `PROTECTED_RE` lists the protected names and package families (see
+  [safety-and-security.md](safety-and-security.md)).
 * **Hardware:** `is_tabpro_s`.
+
+### Preview safety (rule)
+
+In preview (`DRY=1`) a step may read the system, but must not change it. That includes installing a helper package or creating a
+state directory. The helpers enforce this so a script cannot forget:
+
+* `pkg_install`, `pkg_remove` and `pkg_mark_user` print `[preview] ...` and return without calling the package manager.
+* Any other mutating command goes through `run`.
+* Directories under `SYS_STATE` are created with `ensure_state`, which does nothing in preview.
+* `tests/test_wizard.py` fails if a step script calls `"$PM" install` or `"$PM" remove` directly outside `run`.
+
+### Undo rule: only remove what the wizard installed
+
+A revert must not remove software that was on the machine before the step ran. A step that installs a package records a marker
+under `SYS_STATE` only when the package was **not** installed beforehand (`vlc.installed`, `chrome.installed`, `repos.installed`,
+`games.installed`, `firefox.removed`). Revert acts on the marker, not on the package's presence. Machines that ran an older version of
+the wizard have no marker for `vlc`, Chrome or the repositories, so a revert there leaves those packages alone; the user can remove them
+by hand. This was chosen over guessing, because wrongly removing a user's own software is worse than leaving a package behind.
 
 ## Writing a new step: checklist
 
@@ -98,5 +117,6 @@ Source it with `. "$TABPRO_LIB/common.sh"`. It enables `set -euo pipefail`.
 2. Write `detect.sh` so it can be answered without root. Record a marker in `apply.sh` if there is nothing else to look at.
 3. Make `apply.sh` honour preview and save originals; make `revert.sh` the exact inverse.
 4. Mark `atomic=no` if it installs packages, builds modules, edits boot arguments or writes under `/usr` or `/lib`.
-5. Add an entry to the undo table in the docs generator, regenerate `docs/WIZARD.md`, and run `python3 -m unittest discover -s tests`.
+5. Add an entry to the undo table in `tools/gen-wizard-doc.py`, regenerate `docs/WIZARD.md` with `python3 tools/gen-wizard-doc.py`, and run
+   `python3 -m unittest discover -s tests` (a test fails when `WIZARD.md` is out of date).
 6. Test it in a Fedora container (preview and real) and, for user-level steps, on a real session.

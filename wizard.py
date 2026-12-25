@@ -25,6 +25,8 @@ PHASES = [("safety", "Safety"), ("system", "System"), ("hardware", "Hardware fix
           ("cleanup", "Cleanup"), ("apps", "Apps"), ("touch", "Touch and display")]
 PHASE_NAMES = dict(PHASES)
 HARDWARE_PHASE = "hardware"
+STATUS_NOTE = {"applied": "Already applied on this system", "not applied": "Not applied yet",
+               "n/a": "Not applicable on this machine", "error": "Could not check"}
 
 DONE, SKIPPED, FAILED, ALREADY, NOT_APPLICABLE = "done", "skipped", "failed", "already applied", "not applicable"
 
@@ -108,9 +110,10 @@ def load_steps(core, fixes):
 def system_summary(core):
     info = {}
     try:
-        for line in open("/etc/os-release", encoding="utf-8"):
-            k, _, v = line.strip().partition("=")
-            info[k] = v.strip('"')
+        with open("/etc/os-release", encoding="utf-8") as fh:
+            for line in fh:
+                k, _, v = line.strip().partition("=")
+                info[k] = v.strip('"')
     except OSError:
         pass
     pm = "dnf5" if shutil.which("dnf5") else ("dnf" if shutil.which("dnf") else "none")
@@ -238,7 +241,7 @@ def cmd_wizard_cli(core, args, fixes, steps):
     info = system_summary(core)
     ok, hw = core.hardware_check()
     print("\n=== Galaxy TabPro S setup wizard ===")
-    print("  Machine : %s%s" % (hw, "" if ok else "   (NOT a TabPro S; hardware fixes will be skipped)"))
+    print("  Machine : %s%s" % (hw, "" if ok else "   (NOT a TabPro S; the hardware fixes are left out)"))
     print("  System  : %s   package manager: %s   session: %s" % (info["os"], info["pm"], info["session"]))
     if info["id"] != "fedora":
         print("  note: this is not Fedora; package steps may not work")
@@ -391,9 +394,11 @@ def cmd_wizard(core, args, fixes):
         steps = [s for s in steps if s.id not in set(args.skip.split(","))]
     if args.list:
         return cmd_wizard_list(core, steps)
-    core.require_hardware(args.force)
     if args.revert:
         return cmd_wizard_revert(core, args, load_steps(core, fixes))
+    # The wizard is useful on any Fedora machine; only the hardware phase needs a TabPro S.
+    if not core.hardware_check()[0] and not args.force:
+        steps = [s for s in steps if s.phase != HARDWARE_PHASE]
     if not steps:
         sys.exit("no steps selected")
     graphical = bool(os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY"))
@@ -433,6 +438,8 @@ def cmd_wizard_gui(core, args, fixes, steps):
             self.preset = "recommended"
             self.selected = {}
             self.busy, self.needs_reboot, self.needs_relogin = False, False, False
+            self.status_row = None
+            self.connect("close-request", self.on_close_request)
 
             tv = Adw.ToolbarView()
             tv.add_top_bar(Adw.HeaderBar())
@@ -493,7 +500,7 @@ def cmd_wizard_gui(core, args, fixes, steps):
                                                  "fixes for hardware that does not work out of the box, speed-ups, optional cleanup, "
                                                  "apps, and touch settings. Every step explains itself, offers options, can be previewed "
                                                  "and can be skipped.")
-            row = Adw.ActionRow(title="This machine", subtitle="%s%s" % (hw_desc, "" if hw_ok else "   (not a TabPro S: hardware fixes are skipped)"))
+            row = Adw.ActionRow(title="This machine", subtitle="%s%s" % (hw_desc, "" if hw_ok else "   (not a TabPro S: the hardware fixes are left out)"))
             g.add(row)
             g.add(Adw.ActionRow(title="System", subtitle="%s    package manager: %s    session: %s" % (info["os"], info["pm"], info["session"])))
             p.add(g)
@@ -520,11 +527,9 @@ def cmd_wizard_gui(core, args, fixes, steps):
             self.status[step.id] = status
             p = self.page()
             g = Adw.PreferencesGroup(title=step.title, description=step.summary)
-            note = {"applied": "Already applied on this system", "not applied": "Not applied yet",
-                    "n/a": "Not applicable on this machine", "error": "Could not check"}[status]
-            if step.reboot:
-                note += "  (reboot needed afterwards)"
-            g.add(Adw.ActionRow(title="Status", subtitle=note))
+            note = STATUS_NOTE[status] + ("  (reboot needed afterwards)" if step.reboot else "")
+            self.status_row = Adw.ActionRow(title="Status", subtitle=note)
+            g.add(self.status_row)
             more = Adw.ExpanderRow(title="What this does")
             lbl = Gtk.Label(label=step.description or step.summary, wrap=True, xalign=0, margin_top=8, margin_bottom=10,
                             margin_start=14, margin_end=14, selectable=False)
@@ -645,9 +650,31 @@ def cmd_wizard_gui(core, args, fixes, steps):
             def _do():
                 buf = self.log.get_buffer()
                 buf.insert(buf.get_end_iter(), text)
-                self.log.scroll_to_mark(buf.create_mark(None, buf.get_end_iter(), False), 0, False, 0, 0)
+                # one persistent mark at the end, moved each time (a new mark per line would pile up)
+                mark = buf.get_mark("end")
+                if mark is None:
+                    mark = buf.create_mark("end", buf.get_end_iter(), False)
+                else:
+                    buf.move_mark(mark, buf.get_end_iter())
+                self.log.scroll_to_mark(mark, 0, False, 0, 0)
                 return False
             GLib.idle_add(_do)
+
+        def on_close_request(self, _w):
+            """Closing while a root step runs would leave a package transaction running unattended."""
+            if not self.busy or getattr(self, "close_confirmed", False):
+                return False
+            dlg = Adw.MessageDialog(transient_for=self, heading="A step is still running",
+                                    body="Closing now leaves the running change unattended. It will carry on in the background "
+                                         "and you will not see whether it finishes. Wait for it unless you must stop.")
+            dlg.add_response("wait", "Keep waiting")
+            dlg.add_response("close", "Close anyway")
+            dlg.set_response_appearance("close", Adw.ResponseAppearance.DESTRUCTIVE)
+            dlg.set_default_response("wait")
+            dlg.set_close_response("wait")
+            dlg.connect("response", lambda _d, r: (setattr(self, "close_confirmed", True), self.close()) if r == "close" else None)
+            dlg.present()
+            return True
 
         def start(self, preview):
             step = steps[self.index]
@@ -660,27 +687,40 @@ def cmd_wizard_gui(core, args, fixes, steps):
             threading.Thread(target=self.worker, args=(step, values, preview), daemon=True).start()
 
         def worker(self, step, values, preview):
-            self.append("-- %s: %s --\n" % ("preview" if preview else "applying", step.title))
-            rc = run_step(core, step, values, "apply", preview=preview, elevator="pkexec", on_output=self.append)
+            rc, new_status = 1, None
+            try:
+                self.append("-- %s: %s --\n" % ("preview" if preview else "applying", step.title))
+                rc = run_step(core, step, values, "apply", preview=preview, elevator="pkexec", on_output=self.append)
+                if rc == 0 and not preview:
+                    new_status = detect_step(core, step)          # off the UI thread; refreshes the status row
+            except Exception as exc:                              # never leave the window stuck in "busy"
+                self.append("!! unexpected error: %s\n" % exc)
+                rc = 1
 
             def done():
-                self.busy = False
-                if preview:
-                    self.append("-- preview finished; nothing was changed --\n")
-                    self.btn_prev.set_sensitive(True)
-                    self.btn_go.set_sensitive(True)
-                    self.btn_skip.set_sensitive(True)
-                else:
-                    self.results[step.id] = DONE if rc == 0 else FAILED
-                    if rc == 0:
-                        self.needs_reboot = self.needs_reboot or step.reboot
-                        self.needs_relogin = self.needs_relogin or step.id == "on-screen-keyboard"
-                        state.setdefault("steps", {})[step.id] = {"options": values, "time": time.strftime("%Y-%m-%d %H:%M"), "result": DONE}
-                        save_state(core, state)
-                        self.append("-- finished OK --\n")
+                try:
+                    if preview:
+                        self.append("-- preview finished; nothing was changed --\n" if rc == 0 else "!! preview failed (exit code %d) --\n" % rc)
                     else:
-                        self.append("!! failed (exit code %d). You can fix the problem and apply again, or skip. --\n" % rc)
-                    self.btn_go.set_label("Next" if rc == 0 else "Apply again")
+                        self.results[step.id] = DONE if rc == 0 else FAILED
+                        if rc == 0:
+                            self.needs_reboot = self.needs_reboot or step.reboot
+                            self.needs_relogin = self.needs_relogin or step.id == "on-screen-keyboard"
+                            state.setdefault("steps", {})[step.id] = {"options": values, "time": time.strftime("%Y-%m-%d %H:%M"), "result": DONE}
+                            try:
+                                save_state(core, state)
+                            except OSError as exc:
+                                self.append("-- note: could not save wizard progress (%s) --\n" % exc)
+                            if new_status:
+                                self.status[step.id] = new_status
+                                if self.status_row is not None:
+                                    self.status_row.set_subtitle(STATUS_NOTE[new_status])
+                            self.append("-- finished OK --\n")
+                        else:
+                            self.append("!! failed (exit code %d). You can fix the problem and apply again, or skip. --\n" % rc)
+                        self.btn_go.set_label("Next" if rc == 0 else "Apply again")
+                finally:
+                    self.busy = False
                     for b in (self.btn_back, self.btn_skip, self.btn_prev, self.btn_go):
                         b.set_sensitive(True)
                 return False

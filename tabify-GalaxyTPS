@@ -593,6 +593,7 @@ def cmd_gui(args, fixes):
             self.set_default_size(720, 900)
             self.rows = {}        # fix id -> (SwitchRow, current status)
             self.busy = False
+            self.connect("close-request", self.on_close_request)
 
             toolbar = Adw.ToolbarView()
             header = Adw.HeaderBar()
@@ -724,9 +725,30 @@ def cmd_gui(args, fixes):
             def _do():
                 buf = self.log.get_buffer()
                 buf.insert(buf.get_end_iter(), text)
-                self.log.scroll_to_mark(buf.create_mark(None, buf.get_end_iter(), False), 0, False, 0, 0)
+                mark = buf.get_mark("end")                  # one persistent mark, moved each time
+                if mark is None:
+                    mark = buf.create_mark("end", buf.get_end_iter(), False)
+                else:
+                    buf.move_mark(mark, buf.get_end_iter())
+                self.log.scroll_to_mark(mark, 0, False, 0, 0)
                 return False
             GLib.idle_add(_do)
+
+        def on_close_request(self, _w):
+            """Closing while a root step runs would leave a package transaction running unattended."""
+            if not self.busy or getattr(self, "close_confirmed", False):
+                return False
+            dlg = Adw.MessageDialog(transient_for=self, heading="A step is still running",
+                                    body="Closing now leaves the running change unattended. It will carry on in the background "
+                                         "and you will not see whether it finishes. Wait for it unless you must stop.")
+            dlg.add_response("wait", "Keep waiting")
+            dlg.add_response("close", "Close anyway")
+            dlg.set_response_appearance("close", Adw.ResponseAppearance.DESTRUCTIVE)
+            dlg.set_default_response("wait")
+            dlg.set_close_response("wait")
+            dlg.connect("response", lambda _d, r: (setattr(self, "close_confirmed", True), self.close()) if r == "close" else None)
+            dlg.present()
+            return True
 
         def on_apply(self, _btn):
             todo = self.pending()
@@ -752,10 +774,14 @@ def cmd_gui(args, fixes):
         def worker(self, todo):
             failures = 0
             for fix, action in todo:
-                rc = do_action(fix, action, False, "pkexec", False, self.append)
+                try:
+                    rc = do_action(fix, action, False, "pkexec", False, self.append)
+                except Exception as exc:                      # never leave the window stuck in "busy"
+                    self.append("!! unexpected error: %s\n" % exc)
+                    rc = 1
                 failures += 1 if rc else 0
             def done():
-                self.busy = False
+                self.busy = False                            # refresh() reads it to enable the Apply button
                 self.refresh()
                 self.toasts.add_toast(Adw.Toast(title="Done" if not failures else "%d step(s) failed - see the log" % failures))
                 return False

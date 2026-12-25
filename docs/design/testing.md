@@ -4,7 +4,7 @@ Testing has four levels, because the changes cannot all be tried safely on the m
 
 ## 1. Unit tests (`python3 -m unittest discover -s tests`)
 
-30 tests, about 1.6 seconds, no root and no network.
+36 tests, about 2 seconds, no root and no network.
 
 * `tests/test_frontend.py` (14): fix discovery and metadata, `parse_conf`, the command line, dry runs, help pages, the Markdown renderer,
   the risk warning, and a privacy scan of tracked files.
@@ -12,6 +12,11 @@ Testing has four levels, because the changes cannot all be tried safely on the m
   **no hard-coded Fedora release numbers**; the keyboard extension is never stored in the repository; `remove-software` uses
   `plan_remove` and records what it removes; options and preview reach scripts as environment variables; image-based handling; `wizard
   --list` shows every step; unattended runs require `--yes`; `docs/WIZARD.md` names every step; `help wizard` works.
+
+Added with the bug-fix round: a static test that no step script calls the package manager outside `run` or the preview-aware helpers;
+a behaviour test that previewing `snapshot` and `browsers` with a fake package manager records no call; tests for the protected
+families in `PROTECTED_RE` (`NetworkManager-wifi`, `systemd-udev`, `glibc-common`, `kernel-modules-core` are blocked; an ordinary
+package is not); and a test that `docs/WIZARD.md` equals the output of `tools/gen-wizard-doc.py`.
 
 These tests check structure and contracts, not the effects of the scripts.
 
@@ -38,9 +43,9 @@ contents identical to before. The window wizard was rendered and its screenshots
 
 | Area | Status |
 |---|---|
-| Unit tests | 30 of 30 pass |
+| Unit tests | 36 of 36 pass |
 | Wizard preview, Fedora 45 and 40 containers | pass |
-| Root steps, containers | `dnf-settings`, `repos`, `remove-software` verified for real |
+| Root steps, containers | `dnf-settings`, `repos`, `remove-software` (combined plan, blocked-plan fallback, revert, on dnf5 and dnf4) verified for real |
 | Root steps, on the tablet through the wizard | **not run end to end** (they were done by hand earlier in a prior session) |
 | `snapshot`, `smt`, `power-profile`, `disable-services`, `browsers`, `vlc`, `games` | preview and code review only |
 | Keyboard extension, real install through the wizard | **not exercised**; the preview contacted the download site and warned correctly |

@@ -37,17 +37,21 @@ pm_require() {
     [ -n "$PM" ] || die "no dnf found; install packages by hand: $*"
 }
 pkg_installed() { rpm -q "$1" >/dev/null 2>&1; }
+# These three honour preview mode (DRY=1): they print what they would do and change nothing.
 pkg_install() {
     pm_require "$@"
+    if [ "${TABPRO_DRY_RUN:-0}" = 1 ]; then printf '  [preview] %s install -y %s\n' "$PM" "$*"; return 0; fi
     log "installing packages: $*"
     "$PM" install -y "$@"
 }
 pkg_remove() {
     pm_require "$@"
+    if [ "${TABPRO_DRY_RUN:-0}" = 1 ]; then printf '  [preview] %s remove -y %s\n' "$PM" "$*"; return 0; fi
     log "removing packages: $*"
     "$PM" remove -y "$@"
 }
 pkg_mark_user() {   # keep a package when its dependents go away
+    [ "${TABPRO_DRY_RUN:-0}" = 1 ] && return 0
     case "$PM" in dnf5) dnf5 mark user -y "$@" >/dev/null 2>&1 || true ;; dnf) dnf mark install "$@" >/dev/null 2>&1 || true ;; esac
 }
 
@@ -59,6 +63,7 @@ DRY="${TABPRO_DRY_RUN:-0}"
 # run CMD...  executes it, or only prints it in preview mode
 run() { if [ "$DRY" = 1 ]; then printf '  [preview] %s\n' "$*"; else "$@"; fi; }
 SYS_STATE=/var/lib/tabify-GalaxyTPS
+ensure_state() { [ "$DRY" = 1 ] || mkdir -p "$SYS_STATE"; }   # never creates anything in preview
 user_state_dir() { printf '%s/.local/state/tabify-GalaxyTPS' "${TABPRO_HOME:-$HOME}"; }
 
 # Run a command as the user who started the wizard, with their desktop session bus.
@@ -75,8 +80,13 @@ gs_get() { as_user gsettings get "$1" "$2" 2>/dev/null; }
 gs_set() { if [ "$DRY" = 1 ]; then printf '  [preview] gsettings set %s %s %s\n' "$1" "$2" "$3"; else as_user gsettings set "$1" "$2" "$3"; fi; }
 gnome_shell_major() { gnome-shell --version 2>/dev/null | grep -o '[0-9]\+' | head -1; }
 
-# Names of packages whose removal would hurt; used by plan_remove.
-PROTECTED_RE='gnome-shell|gdm|mutter|gnome-session|gnome-settings-daemon|gnome-control-center|nautilus|NetworkManager|systemd|dbus-broker|dbus-daemon|polkit|sudo|bash|glibc|coreutils|dnf|dnf5|rpm|kernel|kernel-core|grub2-[a-z0-9-]+|shim-x64|openssh-server|firewalld|pipewire|wireplumber|xdg-desktop-portal|xdg-desktop-portal-gnome|gtk4|libadwaita|python3|fedora-release[a-z-]*'
+# Packages whose removal would hurt. Matched against the WHOLE package name (grep -x -E).
+# Families are matched by prefix so that subpackages are covered too (NetworkManager-wifi,
+# systemd-udev, glibc-common, kernel-modules-core, ...). dbus and polkit are exact names only: their
+# *-libs packages are also pulled in by ordinary apps and would block harmless removals.
+PROTECTED_FAMILIES='gnome-shell|gdm|mutter|gnome-session|gnome-settings-daemon|gnome-control-center|nautilus|NetworkManager|systemd|glibc|kernel|grub2|shim|pipewire|wireplumber|xdg-desktop-portal|fedora-release|fedora-logos|openssh|firewalld|dnf|dnf5|libdnf|libdnf5|python3-dnf|python3-libdnf5|python3-rpm|rpm'
+PROTECTED_EXACT='sudo|bash|coreutils|gtk4|libadwaita|python3|dbus|dbus-broker|dbus-daemon|polkit'
+PROTECTED_RE="(${PROTECTED_FAMILIES})(-.*)?|${PROTECTED_EXACT}"
 
 # plan_remove PKG... : print what dnf WOULD remove (dry run). Returns 1 if that
 # would take out something protected, so the caller can skip the group.

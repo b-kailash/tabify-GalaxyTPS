@@ -140,7 +140,7 @@ password through the standard system prompt (usable with the on-screen keyboard)
 ./tabify-GalaxyTPS info                       # known limitations
 ```
 
-The tool refuses to run on anything that is not a Galaxy TabPro S (checked via DMI) unless you pass `--force`.
+The three hardware fixes refuse to run on anything that is not a Galaxy TabPro S (checked via DMI) unless you pass `--force`. The setup wizard also runs on other Fedora machines, where it leaves the hardware phase out.
 
 ## How a fix is built
 

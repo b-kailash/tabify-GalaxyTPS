@@ -182,5 +182,93 @@ class CommandLineTests(unittest.TestCase):
         self.assertIn("WIZARD", r.stdout.upper())
 
 
+def read(path):
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
+
+
+class PreviewSafetyTests(unittest.TestCase):
+    """Preview must never change the machine (design: fix-and-step-contract.md, 'Preview safety')."""
+
+    def test_no_step_calls_the_package_manager_outside_run_or_the_helpers(self):
+        raw = re.compile(r'"\$PM"\s+(install|remove)\b(?!\s+--assumeno)')
+        bad = []
+        for base in (STEPS, os.path.join(ROOT, "fixes")):
+            for dirpath, _d, files in os.walk(base):
+                for f in files:
+                    if not f.endswith(".sh"):
+                        continue
+                    for n, line in enumerate(read(os.path.join(dirpath, f)).splitlines(), 1):
+                        if raw.search(line) and 'run "$PM"' not in line:
+                            bad.append("%s:%d: %s" % (os.path.relpath(os.path.join(dirpath, f), ROOT), n, line.strip()))
+        self.assertEqual(bad, [], "use run \"$PM\" ... or pkg_install/pkg_remove so preview stays read-only")
+
+    def test_previewing_package_steps_never_installs_or_removes(self):
+        if os.uname().machine != "x86_64":
+            self.skipTest("browsers step refuses on other architectures")
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = os.path.join(tmp, "bin")
+            os.mkdir(fake)
+            log = os.path.join(tmp, "calls.log")
+            scripts = {
+                "id": 'echo 0',
+                "dnf5": 'echo "$*" >> "%s"; exit 0' % log,
+                "rpm": 'case "$1" in -E) echo 45;; *) exit 1;; esac',
+                "findmnt": 'case "$*" in *FSTYPE*) echo btrfs;; *SOURCE*) echo /dev/fake;; *FSROOT*) echo /root;; esac',
+                "pgrep": "exit 1",
+            }
+            for name, body in scripts.items():
+                with open(os.path.join(fake, name), "w") as fh:
+                    fh.write("#!/bin/sh\n" + body + "\n")
+                os.chmod(os.path.join(fake, name), 0o755)
+            # A PATH holding only the basic tools, so that btrfs, curl, vlc... are "not installed" and the
+            # install paths are really taken (this machine may well have them).
+            import shutil
+            for tool in ("bash", "sh", "env", "sed", "grep", "tr", "cat", "uname", "sort", "date", "mktemp", "rm", "mkdir",
+                         "touch", "dirname", "basename", "head", "tail", "cut", "wc", "uniq", "tee", "true", "false"):
+                path = shutil.which(tool)
+                if path and not os.path.exists(os.path.join(fake, tool)):
+                    os.symlink(path, os.path.join(fake, tool))
+            open(log, "w").close()
+            env = {"PATH": fake, "TABPRO_LIB": os.path.join(ROOT, "lib"), "TABPRO_DRY_RUN": "1",
+                   "TABPRO_HOME": tmp, "TABPRO_USER": "nobody", "HOME": tmp}
+            for step in ("snapshot", "browsers", "vlc", "games"):
+                r = subprocess.run(["bash", os.path.join(STEPS, step, "apply.sh")], env=env, capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, "%s: %s%s" % (step, r.stdout, r.stderr))
+            calls = [c for c in read(log).splitlines() if not c.startswith("remove --assumeno")]
+            self.assertEqual(calls, [], "preview called the package manager: %s" % calls)
+
+
+class ProtectedPackageTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        out = subprocess.run(["bash", "-c", '. "%s"; printf %%s "$PROTECTED_RE"' % os.path.join(ROOT, "lib", "common.sh")],
+                             capture_output=True, text=True, check=True)
+        cls.rx = re.compile(out.stdout)
+
+    def test_subpackages_of_protected_families_are_blocked(self):
+        for name in ("NetworkManager-wifi", "systemd-udev", "glibc-common", "kernel-modules-core", "gnome-shell",
+                     "gdm", "mutter", "pipewire-pulseaudio", "wireplumber", "grub2-efi-x64", "sudo", "dnf5", "dnf-data", "libdnf", "python3-rpm", "rpm-libs", "dbus-broker", "polkit"):
+            self.assertTrue(self.rx.fullmatch(name), name + " should be protected")
+
+    def test_ordinary_packages_are_allowed(self):
+        for name in ("vlc", "gnome-software", "abrt", "libreport-plugin-bugzilla", "hplip-gui", "evince", "python3-libs",
+                     "gnome-weather", "totem", "nvidia-gpu-firmware", "rpmfusion-free-release"):
+            self.assertFalse(self.rx.fullmatch(name), name + " should be removable")
+
+
+class GeneratedDocsTests(unittest.TestCase):
+    def test_wizard_doc_is_up_to_date(self):
+        r = subprocess.run([sys.executable, "-B", os.path.join(ROOT, "tools", "gen-wizard-doc.py"), "--check"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, "docs/WIZARD.md is out of date; run: python3 tools/gen-wizard-doc.py")
+
+
+class NonTabProMachineTests(unittest.TestCase):
+    def test_wizard_list_works_on_any_machine(self):
+        r = subprocess.run([sys.executable, "-B", TOOL, "wizard", "--list"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -44,3 +44,19 @@ revertable. Internal `TABPRO_*` variables also kept their names.
 
 **14. No automatic reboot continuation.** The wizard offers a reboot and the user starts it again. A resume-after-login service would add
 a persistent system change for a one-off convenience.
+
+**15. Preview is enforced by the helpers, not by each script.** `pkg_install`, `pkg_remove` and `pkg_mark_user` return early in preview.
+Alternatives were to fix the two known scripts only (leaves the trap for the next step) or to run steps in a sandbox (heavy, and
+read-only checks need the real system). A static test guards the remaining raw calls.
+
+**16. Plan removals once, fall back per group.** The recorded undo list must equal what dnf removes. The combined plan is
+authoritative; per-group planning remains only as the recovery path when the combined plan is blocked. Alternative: keep per-group
+planning and union the results (the previous design), which can miss combination-only dependencies.
+
+**17. Protect package families by prefix.** Exact names miss subpackages. The cost is occasional over-blocking (a removal that touches
+`systemd-networkd` is refused); a refused group is skipped with a message, which is the safe failure.
+
+**18. The wizard runs on any Fedora; the hardware phase needs a TabPro S.** This makes the version-agnostic goal reachable on other
+machines. The hardware fixes themselves keep their own DMI checks as a second guard.
+
+**19. Revert acts on markers, not on presence.** See the undo rule in [fix-and-step-contract.md](fix-and-step-contract.md).

@@ -72,6 +72,9 @@ the update), and report a summary. Non-interactive runs without `--yes` stop, be
 echoing a command line, because the preview reflects the real state of the machine. The three hardware fixes predate preview support,
 so for them preview prints the command that would run.
 
+**Preview never changes the machine.** The package helpers return early in preview and state directories are not created, so a
+preview is safe to run on a machine you care about. A test enforces this for every step script.
+
 ## State and resumption
 
 `wizard.json` records, per step, the options used, the time and the result. It is advisory: detection decides what is applied. A
@@ -104,6 +107,13 @@ applied). Large rows and 52 px buttons keep it usable by touch at the tablet's 1
   versions the extension declares and warns when it is outside the list.
 * Tools are detected, not assumed: tuned versus power-profiles-daemon, `grubby`, `btrfs`, `flatpak`, `gnome-extensions`.
 
+## Machines that are not a TabPro S
+
+The wizard is useful on any Fedora tablet or laptop (updates, repositories, debloat, VLC, display settings), so it does not refuse to
+start elsewhere. When the machine is not a Galaxy TabPro S the **hardware phase is left out** (the three fixes write hardware
+registers and a kernel module) and the window and text wizard say so. `--force` keeps the hardware phase on regardless. The separate
+fix commands (`apply`, `revert`, the fix window) still refuse on other machines without `--force`.
+
 ## Image-based Fedora and systems without GNOME
 
 `/run/ostree-booted` marks an image-based system. Steps with `atomic=no` (and the three hardware fixes) are reported as not applicable
@@ -114,17 +124,19 @@ still run. Without GNOME Shell the user-level GNOME steps report not applicable 
 
 ### `remove-software`
 
-1. For each chosen group, map it to package names or `^regex` patterns and keep only those that are installed.
-2. Run `dnf remove --assumeno` on that group alone and parse the plan (package names are the first column in both dnf versions).
-3. If the plan contains a **protected** package (desktop, network stack, kernel, package manager, boot loader, core libraries), or dnf
-   refuses, or the plan is empty, **skip that group** and say why. Skipping a group never stops the others.
-4. Before the real removal, run the plan once more on the union of the surviving groups, and abort if it now contains a protected package.
+1. Map each chosen group to package names or `^regex` patterns and keep only those that are installed.
+2. Run `dnf remove --assumeno` **once** on everything chosen and parse the plan (package names are the first column in both dnf versions).
+3. If that plan is safe, it is the plan: it is recorded and executed. This is the common case and costs a single dnf run.
+4. If the plan contains a **protected** package or family (see [safety-and-security.md](safety-and-security.md)), or dnf refuses, or
+   the plan is empty, fall back: plan each group on its own, **skip** the unsafe groups with the reason, then plan the survivors
+   together once more and abort if that is still unsafe.
 5. Mark a few useful tools as user-installed so unused-dependency cleanup does not take them (`smartmontools`, `nm-connection-editor`, `tmux`).
 6. Record every package in the plan (including dependencies) in `removed-packages.txt`, then remove. `revert.sh` reinstalls that exact list.
 
-Why per-group plans: a single combined plan only says "no" for everything when one group is unsafe. Testing separately removes the
-unsafe group and keeps the rest. This was found necessary by experience: one storage package cannot be removed because the desktop
-depends on it indirectly.
+Why plan the combination first: the record must match what is really removed. Planning groups separately and merging the results can
+miss a dependency that only becomes unused when two groups go together, so revert would not bring it back. Why keep the per-group
+fallback: one combined plan only says "no" for everything when one group is unsafe, and one storage package cannot be removed
+because the desktop depends on it indirectly.
 
 ### `on-screen-keyboard`
 
@@ -165,7 +177,8 @@ the root subvolume only, not `/home`; it is a rollback aid, not a backup.
 
 ### `vlc`
 
-Installs VLC, adds the RPM Fusion "freeworld" codec packages when RPM Fusion is enabled, then sets `network-caching` and
+Installs VLC and, when RPM Fusion is enabled, the "freeworld" codec packages, in one transaction (the codec packages are optional, so
+they use the package manager's skip option), then sets `network-caching` and
 `http-reconnect` in `vlcrc` by editing the existing keys. If VLC has never run there is no `vlcrc`; the step runs VLC once headless
 to create it. It refuses to edit while VLC is open, because VLC rewrites the file when it quits.
 

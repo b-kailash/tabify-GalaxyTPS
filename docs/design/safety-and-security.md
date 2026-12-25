@@ -27,12 +27,15 @@ design therefore favours refusing, previewing and undoing over convenience.
 
 `plan_remove` asks the package manager what a removal *would* do (`--assumeno`) and refuses if the plan:
 
-* contains any protected package (desktop shell and session, display server, network stack, kernel, boot loader, `systemd`, `dnf`,
-  `bash`, `coreutils`, core libraries), or
+* contains any protected package or **package family**: exact names for single packages (`sudo`, `bash`, `dnf5`...) and whole prefixes
+  for families (`NetworkManager*`, `systemd*`, `glibc*`, `kernel*`, `gnome-shell*`, `gdm*`, `mutter*`, `pipewire*`, `wireplumber*`,
+  `grub2-*`...; `dbus` and `polkit` stay exact-name only, because their `-libs` packages are also dependencies of ordinary apps and blocked harmless removals in a container test). Matching only exact names missed subpackages such as `NetworkManager-wifi` (the tablet's Wi-Fi) or `systemd-udev`, or
 * is empty, or the package manager errors (an empty plan is how dnf5 reports a refusal, so empty is treated as unsafe).
 
-Each group is checked on its own, so an unsafe group is skipped without blocking the others, and the union is checked once more before
-the real removal. Every package removed, including dependencies, is recorded so revert can reinstall it. Container tests confirmed the
+The whole selection is planned **once**. If that plan is safe, it is the plan that is recorded and then executed, so the undo record
+is exactly what dnf removes (including dependencies that only become unused when groups go together). Only if the combined plan is
+blocked does the step fall back to checking each group on its own, skipping the unsafe ones, and then re-plans the survivors. Every
+package removed is recorded so revert can reinstall it. Container tests confirmed the
 guard blocks `bash`, `systemd`, `dnf5` and `coreutils` and allows an ordinary package.
 
 ## Downloads
@@ -52,6 +55,19 @@ keyboard as the default alternative, and on GNOME versions newer than the extens
 * Never reads or stores passwords, credentials or network shares.
 * Never sends data anywhere: there is no telemetry. The only network use is the downloads above.
 * Never edits `fstab`, accounts or the firewall.
+
+## Failure handling in the window
+
+Steps run in a worker thread. An unexpected exception in the worker (for example `pkexec` missing) is caught, written to the log and
+reported, and the buttons are re-enabled, so a failure never leaves the window stuck. Closing the window while a root step runs asks
+for confirmation, because the privileged process keeps running without anything watching it.
+
+## Root scripts and file ownership
+
+Steps run as root through `pkexec` or `sudo` from the directory they are installed in. If that directory is writable by the user (a
+clone in the home folder), anyone who can write there can change what runs as root. That is normal for a tool run from a checkout;
+for a system-wide install the tree must be owned by root. Files the tool leaves in the user's home (for example the saved `vlcrc`
+copy) are given back to the user.
 
 ## Known risks that remain
 

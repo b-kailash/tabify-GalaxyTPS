@@ -37,7 +37,7 @@ In the graphical wizard a preset only highlights the suggested steps; you still 
 
 ## Other Fedora versions and desktops
 
-The wizard never hard-codes a Fedora release. It detects `dnf5` or `dnf` (older releases), asks `rpm` which packages are really installed, looks up the RPM Fusion packages for your release, and skips settings that your GNOME does not have. It has been exercised on Fedora 45 and, in containers, on Fedora 40 (dnf4); other releases are expected to work but are untested. Hardware fixes only apply on a TabPro S.
+The wizard never hard-codes a Fedora release. It detects `dnf5` or `dnf` (older releases), asks `rpm` which packages are really installed, looks up the RPM Fusion packages for your release, and skips settings that your GNOME does not have. It has been exercised on Fedora 45 and, in containers, on Fedora 40 (dnf4); other releases are expected to work but are untested. On a machine that is not a Galaxy TabPro S the hardware phase is left out (use `--force` to keep it).
 
 **Image-based Fedora (Silverblue, Kinoite, Bazzite, CoreOS).** `/usr` is read-only and software is layered with `rpm-ostree`, so any step that installs packages, builds a kernel module, edits boot arguments or writes to `/lib/firmware` is marked not applicable there. Steps that only change your user settings or systemd units still work: power profile, services, indexing, display, keyboard and the app grid. The hardware fixes are therefore not offered on these systems. CoreOS has no desktop at all, so the touch steps are skipped; the wizard is meant for Fedora Workstation.
 
@@ -89,7 +89,7 @@ Options:
 - **RPM Fusion**. Default: Free and Non-free (Intel video driver). Choices: Do not add; Free only; Free and Non-free (Intel video driver).
 - **Flathub**. Default: Add Flathub. Choices: Add Flathub; Do not add.
 
-Undo: Revert removes the RPM Fusion release packages and the Flathub remote (kept if Flathub apps are installed).
+Undo: Revert removes the RPM Fusion release packages and the Flathub remote that this step added (not ones that were already there; Flathub is kept if Flathub apps are installed).
 
 #### `system-update` - Update the system
 
@@ -159,7 +159,7 @@ Suggested by the recommended preset, needs root, reboot needed, not available on
 
 Some installs boot with the nosmt option, which turns off hyper-threading. On this tablet's Core m3 that halves the logical CPUs from 4 to 2. nosmt is a deliberate security hardening against certain side-channel attacks, so removing it is a trade-off: the tablet gets noticeably more responsive, and runs a little warmer under heavy load, but loses that mitigation. The step only appears if nosmt is actually set. Revert puts the option back. Takes effect at next boot.
 
-Undo: Revert puts `nosmt` back on every boot entry and restores the saved GRUB defaults.
+Undo: Revert puts `nosmt` back on every boot entry and in the GRUB defaults, without touching other lines of the GRUB file.
 
 
 ### Cleanup
@@ -175,7 +175,7 @@ Options:
 - **Groups to remove** (pick any). Default: Virtual-machine guest tools, Live-installer leftovers (Anaconda), Crash reporting (ABRT), Enterprise storage tools (iSCSI / Stratis), Firmware for NVIDIA and AMD graphics. Choices: Virtual-machine guest tools; Live-installer leftovers (Anaconda); Crash reporting (ABRT); Enterprise storage tools (iSCSI / Stratis); Firmware for NVIDIA and AMD graphics; GNOME Software app store; Remote desktop sharing; Typing-booster input engine; Extra media apps (Rhythmbox / Totem / Decibels / Rygel); Extra GNOME apps (Weather / Clocks / Calendar / Contacts / Help / Parental Controls); Old document viewer (Evince) and printer GUI.
 - **Unused Flatpak runtimes**. Default: Remove them. Choices: Remove them; Keep them.
 
-Undo: Every package removed is recorded; Revert reinstalls exactly that list.
+Undo: Every package removed, including dependencies, is recorded from the plan that was executed; Revert reinstalls exactly that list.
 
 #### `disable-services` - Turn off services you do not need
 
@@ -203,7 +203,7 @@ Options:
 - **Google Chrome**. Default: Install Google Chrome. Choices: Install Google Chrome; Do not install.
 - **Firefox**. Default: Keep Firefox. Choices: Keep Firefox; Remove Firefox (only if Chrome is installed).
 
-Undo: Revert removes Chrome and reinstalls Firefox if the wizard removed it.
+Undo: Revert removes Chrome only if this step installed it, and reinstalls Firefox if this step removed it.
 
 #### `vlc` - VLC media player, tuned
 
@@ -216,7 +216,7 @@ Options:
 - **Network cache**. Default: 3000 ms (recommended). Choices: Leave at VLC default (1000 ms); 3000 ms (recommended); 5000 ms (shaky Wi-Fi).
 - **HTTP auto-reconnect**. Default: On. Choices: On; Leave as it is.
 
-Undo: Revert restores the saved vlcrc and removes VLC.
+Undo: Revert restores the saved vlcrc and removes VLC only if this step installed it.
 
 #### `streaming` - Netflix and Prime Video app windows
 
