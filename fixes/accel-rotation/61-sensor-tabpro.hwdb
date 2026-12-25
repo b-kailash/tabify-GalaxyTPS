@@ -1,0 +1,5 @@
+# Samsung Galaxy TabPro S (SM-W700 / SM-W707): LIS2HH12 accelerometer (ACPI SMO8A80)
+# is mounted 180 degrees off the screen orientation, so negate X and Y.
+# Verified on an SM-W707 (LTE) running GNOME on Wayland.
+sensor:modalias:acpi:SMO8A80*:dmi:*:svnSAMSUNG*:pnGalaxyTabProS*
+ ACCEL_MOUNT_MATRIX=-1, 0, 0; 0, -1, 0; 0, 0, 1

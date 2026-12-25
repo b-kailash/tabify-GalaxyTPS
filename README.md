@@ -1,0 +1,77 @@
+# Samsung Galaxy TabPro S — Linux fixes
+
+A small tool that lets you **pick the fixes you want** for a Samsung Galaxy TabPro S (SM-W700 / SM-W707 LTE)
+running Linux, and applies them for you — from a **touch-friendly window**, an **interactive text menu**,
+or the **command line**. Every fix can be undone.
+
+Built on the community work in **[infernix/samsung_tabpro_s](https://github.com/infernix/samsung_tabpro_s)**
+(not a fork — see [UPSTREAM.md](UPSTREAM.md) for exactly what is reused and from which commit).
+
+> **Tested on:** Galaxy TabPro S **LTE** (SM-W707), Fedora 45, kernel 7.3, GNOME 51 on Wayland, Secure Boot off.
+> Other distros and the non-LTE model are untested. These fixes write to hardware registers and install kernel
+> modules — read what a fix does before applying it, and use it at your own risk.
+
+## Fixes
+
+| ID | What it fixes | How |
+|---|---|---|
+| `audio-speakers` | Silent internal speakers (ALC298) | Replays the speaker-amplifier init sequence at every boot (upstream's work; adds the LTE model name) |
+| `accel-rotation` | Screen never auto-rotates (SMO8A80 accelerometer has no driver) | A tiny DKMS module that binds the chip (ST LIS2HH12) to the kernel's `st_accel` driver, plus a udev mounting-matrix rule |
+| `osk-builtin` | No keyboard? You need an on-screen one | Enables GNOME's built-in keyboard and disables the GJS OSK extension, which breaks on GNOME 51 |
+| `dnf-ipv4` | `dnf` checksum errors when Fedora's IPv6 metalink is stale | Sets `ip_resolve=4` (optional workaround, not hardware-related) |
+
+Not fixable yet (brightness on the OLED, LTE modem, cameras…): see [docs/KNOWN-LIMITATIONS.md](docs/KNOWN-LIMITATIONS.md).
+
+## Use
+
+```sh
+git clone https://github.com/b-kailash/samsung-tabpro-s-linux-fixes
+cd samsung-tabpro-s-linux-fixes
+./tabpro-fixes            # GUI on a desktop session, text menu otherwise
+```
+
+Requirements: Python 3. The GUI needs GTK 4 and libadwaita (`python3-gobject`; present on Fedora Workstation).
+Fixes install what they need (`dkms`, `kernel-devel`, `gcc`, `iio-sensor-proxy`) with `dnf5` if it is missing.
+
+**GUI** — a switch per fix (on = applied). Flip the ones you want, tap **Apply changes**. Root steps ask for your
+password through the standard system prompt (usable with the on-screen keyboard).
+
+**Text menu** — `./tabpro-fixes menu`: type numbers to select, `a` to apply, `r` to revert, `d 1` to describe.
+
+**Command line**
+
+```sh
+./tabpro-fixes list                       # status of every fix  (--json for scripts)
+./tabpro-fixes apply audio-speakers accel-rotation
+./tabpro-fixes apply --all                # every applicable hardware fix (add --include-general for workarounds)
+./tabpro-fixes apply osk-builtin --dry-run
+./tabpro-fixes revert accel-rotation
+./tabpro-fixes info                       # known limitations
+```
+
+The tool refuses to run on anything that is not a Galaxy TabPro S (checked via DMI) unless you pass `--force`.
+
+## How a fix is built
+
+Each fix is a folder in `fixes/` with:
+
+| File | Purpose |
+|---|---|
+| `fix.conf` | title, summary, description, whether it needs root |
+| `detect.sh` | exit `0` applied · `1` not applied · `2` not applicable on this machine |
+| `apply.sh` / `revert.sh` | do / undo the change (run as root, or as your user for session-level fixes) |
+
+Add a folder with those four files and it shows up in every front end. `lib/common.sh` has shared helpers.
+Run the tests with `python3 -I tests/test_frontend.py`.
+
+## Licensing
+
+* This tool's own code and the audio files from upstream: **public domain** ([Unlicense](LICENSE)).
+* `fixes/accel-rotation/module/` is derived from the Linux kernel and stays **GPL-2.0-only**
+  (see the SPDX header in `st_accel_i2c_smo8a80.c`).
+
+## Contributing
+
+Issues and pull requests welcome — especially reports from the non-LTE model, other distributions, and anyone who
+gets the OLED brightness working on Wayland. If you can, please also send the one-line `SMO8A80` ID to the Linux
+kernel (see [UPSTREAM.md](UPSTREAM.md)); once merged, the DKMS module is no longer needed.

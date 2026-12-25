@@ -1,0 +1,497 @@
+#!/usr/bin/env python3
+"""tabpro-fixes - pick and apply Linux fixes for the Samsung Galaxy TabPro S.
+
+Three ways to use it:
+    tabpro-fixes                 GUI if a desktop session is available, else the text menu
+    tabpro-fixes gui             touch-friendly window (GTK4 + libadwaita)
+    tabpro-fixes menu            interactive text menu
+    tabpro-fixes list            show every fix and whether it is applied
+    tabpro-fixes apply ID...     apply fixes   (--all for every applicable one)
+    tabpro-fixes revert ID...    undo fixes
+    tabpro-fixes info            known limitations (things with no fix yet)
+
+Each fix lives in fixes/<id>/ with fix.conf, detect.sh, apply.sh and revert.sh.
+detect.sh exit codes: 0 = applied, 1 = not applied, 2 = not applicable here.
+"""
+import argparse
+import json
+import os
+import pwd
+import subprocess
+import sys
+import textwrap
+import threading
+
+ROOT = os.path.dirname(os.path.realpath(__file__))
+FIXES_DIR = os.path.join(ROOT, "fixes")
+LIB_DIR = os.path.join(ROOT, "lib")
+LIMITS_FILE = os.path.join(ROOT, "docs", "KNOWN-LIMITATIONS.md")
+
+APPLIED, NOT_APPLIED, NOT_APPLICABLE, ERROR = "applied", "not applied", "n/a", "error"
+
+
+# ----------------------------------------------------------------------------
+# Fix definitions
+# ----------------------------------------------------------------------------
+class Fix:
+    def __init__(self, fid, path, conf):
+        self.id = fid
+        self.path = path
+        self.title = conf.get("title", fid)
+        self.summary = conf.get("summary", "")
+        self.description = conf.get("description", "")
+        self.root = conf.get("root", "yes").lower() == "yes"
+        self.reboot = conf.get("reboot", "no").lower() == "yes"
+        self.category = conf.get("category", "general")
+
+    def script(self, name):
+        return os.path.join(self.path, name + ".sh")
+
+
+def parse_conf(path):
+    conf = {}
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, value = line.partition("=")
+            conf[key.strip()] = value.strip()
+    return conf
+
+
+def load_fixes():
+    fixes = []
+    if not os.path.isdir(FIXES_DIR):
+        return fixes
+    for name in sorted(os.listdir(FIXES_DIR)):
+        path = os.path.join(FIXES_DIR, name)
+        conf = os.path.join(path, "fix.conf")
+        if os.path.isfile(conf):
+            fixes.append(Fix(name, path, parse_conf(conf)))
+    return fixes
+
+
+def find_fixes(ids, fixes):
+    by_id = {f.id: f for f in fixes}
+    missing = [i for i in ids if i not in by_id]
+    if missing:
+        sys.exit("unknown fix id(s): %s\nknown: %s" % (", ".join(missing), ", ".join(by_id)))
+    return [by_id[i] for i in ids]
+
+
+# ----------------------------------------------------------------------------
+# Hardware guard and environment
+# ----------------------------------------------------------------------------
+def read_dmi(name):
+    try:
+        with open("/sys/class/dmi/id/" + name, encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def hardware_check():
+    """Return (ok, description)."""
+    vendor, product = read_dmi("sys_vendor"), read_dmi("product_name")
+    ok = vendor == "SAMSUNG ELECTRONICS CO., LTD." and product in ("Galaxy TabPro S", "Galaxy TabPro S LTE")
+    return ok, "%s %s" % (vendor or "unknown vendor", product or "unknown product")
+
+
+def invoking_user():
+    """The non-root user the fixes are for (handles `sudo tabpro-fixes`)."""
+    if os.environ.get("SUDO_USER"):
+        return pwd.getpwnam(os.environ["SUDO_USER"])
+    if os.environ.get("PKEXEC_UID"):
+        return pwd.getpwuid(int(os.environ["PKEXEC_UID"]))
+    return pwd.getpwuid(os.getuid())
+
+
+def script_env(fix):
+    user = invoking_user()
+    return {
+        "TABPRO_FIX_DIR": fix.path,
+        "TABPRO_LIB": LIB_DIR,
+        "TABPRO_USER": user.pw_name,
+        "TABPRO_UID": str(user.pw_uid),
+        "TABPRO_HOME": user.pw_dir,
+    }
+
+
+# ----------------------------------------------------------------------------
+# Running fixes
+# ----------------------------------------------------------------------------
+def detect(fix):
+    script = fix.script("detect")
+    if not os.path.isfile(script):
+        return ERROR
+    try:
+        rc = subprocess.run(["bash", script], env={**os.environ, **script_env(fix)},
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30).returncode
+    except (OSError, subprocess.TimeoutExpired):
+        return ERROR
+    return {0: APPLIED, 1: NOT_APPLIED, 2: NOT_APPLICABLE}.get(rc, ERROR)
+
+
+def build_command(fix, action, elevator):
+    """Command line that runs <action>.sh with the right privileges."""
+    script = fix.script(action)
+    env = ["%s=%s" % kv for kv in script_env(fix).items()]
+    user = invoking_user()
+    if fix.root and os.geteuid() != 0:
+        return [elevator, "env"] + env + ["bash", script]
+    if not fix.root and os.geteuid() == 0:
+        return ["runuser", "-u", user.pw_name, "--", "env"] + env + ["bash", script]
+    return ["env"] + env + ["bash", script]
+
+
+def run_fix(fix, action, elevator="sudo", dry_run=False, on_output=None):
+    """Run apply/revert for one fix. Returns the exit code."""
+    cmd = build_command(fix, action, elevator)
+    if dry_run:
+        line = "[dry-run] would run: " + " ".join(cmd)
+        (on_output or print)(line + "\n")
+        return 0
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+    for line in proc.stdout:
+        (on_output or (lambda s: print(s, end="")))(line)
+    return proc.wait()
+
+
+def do_action(fix, action, args_force, elevator, dry_run, on_output=None):
+    out = on_output or (lambda s: print(s, end=""))
+    status = detect(fix)
+    if status == NOT_APPLICABLE:
+        out("-- %s: not applicable on this machine, skipping\n" % fix.id)
+        return 0
+    if action == "apply" and status == APPLIED and not args_force:
+        out("-- %s: already applied (use --force to redo)\n" % fix.id)
+        return 0
+    if action == "revert" and status == NOT_APPLIED and not args_force:
+        out("-- %s: not applied, nothing to undo\n" % fix.id)
+        return 0
+    out("== %s %s: %s\n" % (action, fix.id, fix.title))
+    rc = run_fix(fix, action, elevator, dry_run, on_output)
+    if rc != 0:
+        out("!! %s %s failed (exit code %d)\n" % (action, fix.id, rc))
+    elif fix.reboot and action == "apply" and not dry_run:
+        out("-- %s: a reboot is needed for this to take effect\n" % fix.id)
+    return rc
+
+
+# ----------------------------------------------------------------------------
+# CLI
+# ----------------------------------------------------------------------------
+def cmd_list(args, fixes):
+    rows = [{"id": f.id, "status": detect(f), "category": f.category, "needs_root": f.root,
+             "title": f.title, "summary": f.summary} for f in fixes]
+    if args.json:
+        print(json.dumps(rows, indent=2))
+        return 0
+    ok, desc = hardware_check()
+    print("Machine: %s%s" % (desc, "" if ok else "   (NOT a Galaxy TabPro S - fixes will refuse to run)"))
+    print()
+    mark = {APPLIED: "[x]", NOT_APPLIED: "[ ]", NOT_APPLICABLE: "[-]", ERROR: "[?]"}
+    for r in rows:
+        print("%s %-16s %-12s %s" % (mark[r["status"]], r["id"], r["status"], r["title"]))
+        print("    %s" % r["summary"])
+    print("\n[x] applied   [ ] not applied   [-] not applicable here   [?] could not check")
+    return 0
+
+
+def require_hardware(force):
+    ok, desc = hardware_check()
+    if not ok and not force:
+        sys.exit("This does not look like a Samsung Galaxy TabPro S (%s).\n"
+                 "Several fixes write hardware registers; refusing to continue. Use --force to override." % desc)
+
+
+def cmd_apply_revert(action, args, fixes):
+    require_hardware(args.force)
+    if args.all:
+        targets = [f for f in fixes if detect(f) != NOT_APPLICABLE]
+        if action == "apply":
+            targets = [f for f in targets if f.category != "general"] if not args.include_general else targets
+    else:
+        if not args.ids:
+            sys.exit("give one or more fix ids, or --all (see: tabpro-fixes list)")
+        targets = find_fixes(args.ids, fixes)
+    worst = 0
+    for fix in targets:
+        rc = do_action(fix, action, args.force, "sudo", args.dry_run)
+        worst = worst or rc
+    return worst
+
+
+def cmd_info(_args, _fixes):
+    try:
+        with open(LIMITS_FILE, encoding="utf-8") as fh:
+            print(fh.read())
+    except OSError:
+        print("docs/KNOWN-LIMITATIONS.md not found")
+    return 0
+
+
+def cmd_menu(args, fixes):
+    require_hardware(args.force)
+    selected = set()
+    while True:
+        print("\n=== Galaxy TabPro S fixes ===")
+        mark = {APPLIED: "applied", NOT_APPLIED: "not applied", NOT_APPLICABLE: "n/a", ERROR: "?"}
+        statuses = {f.id: detect(f) for f in fixes}
+        for n, f in enumerate(fixes, 1):
+            sel = "*" if f.id in selected else " "
+            print(" %s%d) %-34s [%s]" % (sel, n, f.title[:34], mark[statuses[f.id]]))
+        print("\nNumbers toggle selection.  a = apply selected   r = revert selected")
+        print("d = describe a fix   i = known limitations   q = quit")
+        try:
+            raw = input("> ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return 0
+        if raw in ("q", "quit", "exit"):
+            return 0
+        if raw == "i":
+            cmd_info(args, fixes)
+        elif raw.startswith("d"):
+            for tok in raw[1:].split():
+                if tok.isdigit() and 1 <= int(tok) <= len(fixes):
+                    f = fixes[int(tok) - 1]
+                    print("\n%s\n%s\n" % (f.title, textwrap.fill(f.description, 78)))
+        elif raw in ("a", "r"):
+            if not selected:
+                print("Nothing selected.")
+                continue
+            action = "apply" if raw == "a" else "revert"
+            for f in fixes:
+                if f.id in selected:
+                    do_action(f, action, args.force, "sudo", False)
+            selected.clear()
+        else:
+            for tok in raw.split():
+                if tok.isdigit() and 1 <= int(tok) <= len(fixes):
+                    fid = fixes[int(tok) - 1].id
+                    selected.symmetric_difference_update({fid})
+
+
+# ----------------------------------------------------------------------------
+# GUI (GTK4 + libadwaita). Big rows and switches so it works by touch alone.
+# ----------------------------------------------------------------------------
+def cmd_gui(args, fixes):
+    try:
+        import gi
+        gi.require_version("Gtk", "4.0")
+        gi.require_version("Adw", "1")
+        from gi.repository import Adw, Gdk, GLib, Gtk
+    except (ImportError, ValueError) as exc:
+        print("GUI not available (%s). Falling back to the text menu." % exc, file=sys.stderr)
+        return cmd_menu(args, fixes)
+
+    hw_ok, hw_desc = hardware_check()
+    usable = hw_ok or args.force
+
+    CSS = b"""
+    row.fix-row { min-height: 84px; }
+    button.big { min-height: 56px; font-weight: bold; }
+    textview.log { font-family: monospace; font-size: 11pt; }
+    """
+
+    class Window(Adw.ApplicationWindow):
+        def __init__(self, app):
+            super().__init__(application=app, title="Galaxy TabPro S fixes")
+            self.set_default_size(720, 900)
+            self.rows = {}        # fix id -> (SwitchRow, current status)
+            self.busy = False
+
+            toolbar = Adw.ToolbarView()
+            header = Adw.HeaderBar()
+            info_btn = Gtk.Button(icon_name="help-about-symbolic")
+            info_btn.set_tooltip_text("Known limitations")
+            info_btn.connect("clicked", self.on_info)
+            header.pack_end(info_btn)
+            toolbar.add_top_bar(header)
+
+            if not usable:
+                banner = Adw.Banner(title="This is not a Galaxy TabPro S (%s). Fixes are disabled." % hw_desc)
+                banner.set_revealed(True)
+                toolbar.add_top_bar(banner)
+
+            page = Adw.PreferencesPage()
+            group = Adw.PreferencesGroup(
+                title="Choose what to fix",
+                description="Switch on a fix to apply it, switch off one that is applied to undo it, then tap Apply changes.")
+            page.add(group)
+            for fix in fixes:
+                row = Adw.SwitchRow(title=fix.title)
+                row.add_css_class("fix-row")
+                row.set_title_lines(2)
+                row.set_subtitle_lines(4)
+                row.connect("notify::active", self.on_toggle)
+                group.add(row)
+                self.rows[fix.id] = [row, NOT_APPLIED]
+            self.apply_btn = Gtk.Button(label="Apply changes")
+            self.apply_btn.add_css_class("suggested-action")
+            self.apply_btn.add_css_class("pill")
+            self.apply_btn.add_css_class("big")
+            self.apply_btn.set_halign(Gtk.Align.CENTER)
+            self.apply_btn.set_margin_top(12)
+            self.apply_btn.connect("clicked", self.on_apply)
+            btn_group = Adw.PreferencesGroup()
+            btn_group.add(self.apply_btn)
+            page.add(btn_group)
+
+            log_group = Adw.PreferencesGroup(title="Log")
+            self.log = Gtk.TextView(editable=False, monospace=True, wrap_mode=Gtk.WrapMode.WORD_CHAR)
+            self.log.add_css_class("log")
+            scroll = Gtk.ScrolledWindow(min_content_height=200)
+            scroll.set_child(self.log)
+            log_group.add(scroll)
+            page.add(log_group)
+
+            self.toasts = Adw.ToastOverlay()
+            self.toasts.set_child(page)
+            toolbar.set_content(self.toasts)
+            self.set_content(toolbar)
+            self.refresh()
+
+        # -- state ---------------------------------------------------------
+        def refresh(self):
+            self._loading = True
+            for fix in fixes:
+                status = detect(fix)
+                row, _ = self.rows[fix.id]
+                self.rows[fix.id][1] = status
+                note = {APPLIED: "Applied", NOT_APPLIED: "Not applied",
+                        NOT_APPLICABLE: "Not applicable on this machine", ERROR: "Could not check"}[status]
+                extra = "  (reboot needed)" if fix.reboot else ""
+                row.set_subtitle("%s  -  %s%s" % (note, fix.summary, extra))
+                row.set_active(status == APPLIED)
+                row.set_sensitive(usable and status in (APPLIED, NOT_APPLIED))
+            self._loading = False
+            self.on_toggle()
+
+        def pending(self):
+            todo = []
+            for fix in fixes:
+                row, status = self.rows[fix.id]
+                if status == NOT_APPLIED and row.get_active():
+                    todo.append((fix, "apply"))
+                elif status == APPLIED and not row.get_active():
+                    todo.append((fix, "revert"))
+            return todo
+
+        def on_toggle(self, *_):
+            if getattr(self, "_loading", False):
+                return
+            n = len(self.pending())
+            self.apply_btn.set_sensitive(usable and n > 0 and not self.busy)
+            self.apply_btn.set_label("Apply %d change%s" % (n, "" if n == 1 else "s") if n else "Apply changes")
+
+        # -- actions -------------------------------------------------------
+        def append(self, text):
+            def _do():
+                buf = self.log.get_buffer()
+                buf.insert(buf.get_end_iter(), text)
+                self.log.scroll_to_mark(buf.create_mark(None, buf.get_end_iter(), False), 0, False, 0, 0)
+                return False
+            GLib.idle_add(_do)
+
+        def on_apply(self, _btn):
+            todo = self.pending()
+            if not todo or self.busy:
+                return
+            self.busy = True
+            self.apply_btn.set_sensitive(False)
+            threading.Thread(target=self.worker, args=(todo,), daemon=True).start()
+
+        def worker(self, todo):
+            failures = 0
+            for fix, action in todo:
+                rc = do_action(fix, action, False, "pkexec", False, self.append)
+                failures += 1 if rc else 0
+            def done():
+                self.busy = False
+                self.refresh()
+                self.toasts.add_toast(Adw.Toast(title="Done" if not failures else "%d step(s) failed - see the log" % failures))
+                return False
+            GLib.idle_add(done)
+
+        def on_info(self, _btn):
+            try:
+                with open(LIMITS_FILE, encoding="utf-8") as fh:
+                    text = fh.read()
+            except OSError:
+                text = "docs/KNOWN-LIMITATIONS.md not found"
+            dlg = Adw.Window(transient_for=self, modal=True, title="Known limitations",
+                             default_width=560, default_height=640)
+            tv = Gtk.TextView(editable=False, wrap_mode=Gtk.WrapMode.WORD, left_margin=16, right_margin=16, top_margin=16)
+            tv.get_buffer().set_text(text)
+            sc = Gtk.ScrolledWindow()
+            sc.set_child(tv)
+            tb = Adw.ToolbarView()
+            tb.add_top_bar(Adw.HeaderBar())
+            tb.set_content(sc)
+            dlg.set_content(tb)
+            dlg.present()
+
+    class App(Adw.Application):
+        def __init__(self):
+            super().__init__(application_id="io.github.tabpro_s_linux_fixes")
+
+        def do_activate(self):
+            provider = Gtk.CssProvider()
+            if hasattr(provider, "load_from_string"):
+                provider.load_from_string(CSS.decode())
+            else:
+                provider.load_from_data(CSS)
+            Gtk.StyleContext.add_provider_for_display(
+                Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+            Window(self).present()
+
+    return App().run([sys.argv[0]])
+
+
+# ----------------------------------------------------------------------------
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="tabpro-fixes", description="Fixes for the Samsung Galaxy TabPro S on Linux.")
+    ap.add_argument("--force", action="store_true", help="skip the 'is this a TabPro S' hardware guard and re-run applied fixes")
+    sub = ap.add_subparsers(dest="cmd")
+
+    p = sub.add_parser("list", help="show fixes and their status")
+    p.add_argument("--json", action="store_true")
+    for name in ("apply", "revert"):
+        p = sub.add_parser(name, help=name + " fixes")
+        p.add_argument("ids", nargs="*")
+        p.add_argument("--all", action="store_true", help="every applicable fix")
+        p.add_argument("--include-general", action="store_true", help="with apply --all: also non-hardware workarounds")
+        p.add_argument("--dry-run", action="store_true", help="show what would run, change nothing")
+        p.add_argument("--force", action="store_true", dest="force_sub", help="re-run even if already applied")
+    sub.add_parser("menu", help="interactive text menu")
+    sub.add_parser("gui", help="graphical window")
+    sub.add_parser("info", help="known limitations")
+
+    args = ap.parse_args(argv)
+    if getattr(args, "force_sub", False):
+        args.force = True
+    fixes = load_fixes()
+    if not fixes:
+        sys.exit("no fixes found in %s" % FIXES_DIR)
+
+    cmd = args.cmd
+    if cmd is None:
+        graphical = bool(os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY"))
+        cmd = "gui" if graphical else "menu"
+    if cmd == "list":
+        return cmd_list(args, fixes)
+    if cmd in ("apply", "revert"):
+        return cmd_apply_revert(cmd, args, fixes)
+    if cmd == "menu":
+        return cmd_menu(args, fixes)
+    if cmd == "gui":
+        return cmd_gui(args, fixes)
+    if cmd == "info":
+        return cmd_info(args, fixes)
+
+
+if __name__ == "__main__":
+    sys.exit(main() or 0)

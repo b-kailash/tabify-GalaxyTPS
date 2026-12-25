@@ -1,0 +1,12 @@
+--- a/audio/tabpro-audio-amp-init
++++ b/audio/tabpro-audio-amp-init
+@@ -20,7 +20,8 @@
+ 
+     if [[ $(< /sys/class/dmi/id/sys_vendor) != \
+             "SAMSUNG ELECTRONICS CO., LTD." ]] ||
+-       [[ $(< /sys/class/dmi/id/product_name) != "Galaxy TabPro S" ]]; then
++       [[ $(< /sys/class/dmi/id/product_name) != "Galaxy TabPro S" &&
++          $(< /sys/class/dmi/id/product_name) != "Galaxy TabPro S LTE" ]]; then
+         echo "Refusing to run: DMI does not identify a Galaxy TabPro S." >&2
+         return 1
+     fi
