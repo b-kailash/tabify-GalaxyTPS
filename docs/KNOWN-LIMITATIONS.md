@@ -14,9 +14,6 @@ The brightness slider changes `intel_backlight`, but the panel does not respond.
 ## Cameras
 The IPU3 sensors do not enumerate (`int3472-tps68470: No board-data found for this model`). No fix.
 
-## One-off SATA link stall
-On the first boot after the Fedora 45 upgrade, the SSD (a LITEON CV1-8B128) logged `ata2: SError: CommWake` / NCQ timeouts once, ~2 minutes after boot; the link was reset and the read retried. SMART and Btrfs were clean and it did not repeat over several later boots. If it recurs, try a less aggressive SATA link power policy (kernel parameter `ahci.mobile_lpm_policy=3`); this has **not** been tested here, so it is not offered as a fix.
-
 ## Dock / keyboard cover
 After reconnecting the keyboard dock the touchpad can stop working (upstream TODO, not investigated).
 
