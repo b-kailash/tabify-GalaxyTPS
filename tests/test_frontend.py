@@ -27,7 +27,7 @@ class FrontendTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         rows = json.loads(r.stdout)
         self.assertEqual({x["id"] for x in rows},
-                         {"audio-speakers", "accel-rotation", "osk-builtin", "wifi-ath10k-firmware"})
+                         {"audio-speakers", "accel-rotation", "wifi-ath10k-firmware"})
         for row in rows:
             self.assertIn(row["status"], ("applied", "not applied", "n/a", "error"))
 
@@ -37,7 +37,7 @@ class FrontendTests(unittest.TestCase):
         self.assertIn("unknown fix", r.stderr)
 
     def test_dry_run_changes_nothing_and_shows_command(self):
-        r = run("--force", "apply", "osk-builtin", "--dry-run", "--force")
+        r = run("--force", "apply", "wifi-ath10k-firmware", "--dry-run", "--force")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(any(x in r.stdout for x in ("dry-run", "already applied", "not applicable", "Nothing to do")))
 

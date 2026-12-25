@@ -21,4 +21,4 @@ On the first boot after the Fedora 45 upgrade, the SSD (a LITEON CV1-8B128) logg
 After reconnecting the keyboard dock the touchpad can stop working (upstream TODO, not investigated).
 
 ## Login-screen keyboard
-`osk-builtin` configures your user session. If you log in manually on a keyboard-less tablet, make sure automatic login is enabled (or the GDM greeter's on-screen keyboard is on) so you are never stuck at the password prompt.
+This project does not change the login screen. If you log in manually on a keyboard-less tablet, make sure automatic login is enabled (or the GDM greeter's on-screen keyboard is on) so you are never stuck at the password prompt.
