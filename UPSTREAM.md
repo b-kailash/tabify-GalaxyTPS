@@ -18,7 +18,7 @@ To update the audio fix to a newer upstream version, copy upstream's `audio/` di
 `patched/tabpro-audio-amp-init`, and update the commit hash above.
 
 ## Suggested upstream contributions
-* **Linux kernel:** add `{"SMO8A80", (kernel_ulong_t)LIS2HH12_ACCEL_DEV_NAME}` to
+* **Linux kernel:** a ready-made patch is in [`docs/kernel-patch/`](docs/kernel-patch/README.md). It adds `{"SMO8A80", (kernel_ulong_t)LIS2HH12_ACCEL_DEV_NAME}` to
   `st_accel_acpi_match[]` in `drivers/iio/accel/st_accel_i2c.c`. That is all the DKMS module here does,
   so once it is merged the `accel-rotation` module becomes unnecessary (the mounting-matrix rule stays).
 * **infernix/samsung_tabpro_s:** the LTE product-name check (`lte-product-name.diff`).

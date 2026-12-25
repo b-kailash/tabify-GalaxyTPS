@@ -1,0 +1,45 @@
+From 9f3047ffc0bf3f8e2d12b3c219bef0e02c2ad7a0 Mon Sep 17 00:00:00 2001
+From: Your Name <you@example.com>
+Date: Fri, 25 Dec 2026 14:21:15 +0000
+Subject: [PATCH] iio: accel: st_accel_i2c: Add ACPI ID for Samsung SMO8A80
+
+The Samsung Galaxy TabPro S (SM-W700 / SM-W707) exposes its
+accelerometer as an ACPI device with _HID and _CID "SMO8A80" (_SUB
+C135144D) on I2C address 0x1d. Reading register 0x0f returns 0x41, the
+WHO_AM_I value of the STMicroelectronics LIS2HH12, which this driver
+already supports.
+
+No driver matches SMO8A80, so the device is left unbound, iio-sensor-proxy
+finds no accelerometer and screen auto-rotation does not work.
+
+Add "SMO8A80" to the ACPI match table, mapped to the LIS2HH12. The
+entry is placed between SMO8840 and SMO8A90 to keep the table sorted.
+
+Tested on a Galaxy TabPro S LTE (SM-W707, BIOS P13HAB) running
+Linux 7.3.11, using an out-of-tree build of st_accel_i2c carrying this
+one-line change: the sensor probes as "lis2hh12", reports about 1 g at
+rest, and GNOME auto-rotation works. The tablet's accelerometer is
+mounted rotated, which userspace corrects with an ACCEL_MOUNT_MATRIX
+udev hwdb entry, so no driver change is needed for that.
+
+Assisted-by: Claude Code:claude-sonnet-5-5
+Signed-off-by: Your Name <you@example.com>
+---
+ drivers/iio/accel/st_accel_i2c.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/iio/accel/st_accel_i2c.c b/drivers/iio/accel/st_accel_i2c.c
+index 99522a8..498f407 100644
+--- a/drivers/iio/accel/st_accel_i2c.c
++++ b/drivers/iio/accel/st_accel_i2c.c
+@@ -131,6 +131,7 @@ MODULE_DEVICE_TABLE(of, st_accel_of_match);
+ 
+ static const struct acpi_device_id st_accel_acpi_match[] = {
+ 	{"SMO8840", (kernel_ulong_t)LIS2DH12_ACCEL_DEV_NAME},
++	{"SMO8A80", (kernel_ulong_t)LIS2HH12_ACCEL_DEV_NAME},
+ 	{"SMO8A90", (kernel_ulong_t)LNG2DM_ACCEL_DEV_NAME},
+ 	{ }
+ };
+-- 
+2.56.1
+
