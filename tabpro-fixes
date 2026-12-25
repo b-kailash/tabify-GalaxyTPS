@@ -13,6 +13,7 @@ Three ways to use it:
 Each fix lives in fixes/<id>/ with fix.conf, detect.sh, apply.sh and revert.sh.
 detect.sh exit codes: 0 = applied, 1 = not applied, 2 = not applicable here.
 """
+import re
 import argparse
 import json
 import os
@@ -36,6 +37,16 @@ WARNING_BODY = (
     "functionality or data and, in the worst case, leave the device unusable (\"bricked\"). "
     "There is NO WARRANTY. Back up your data first. This project is not affiliated with Samsung "
     "and changes like these may void your warranty.")
+
+
+def short_name(fix):
+    """'Auto-rotate (accelerometer driver)' -> 'Auto-rotate'."""
+    return re.sub(r"\s*\(.*?\)\s*", " ", fix.title).strip()
+
+
+def action_label(fix, action):
+    """The exact change a pending toggle will make, e.g. 'Disable Auto-rotate'."""
+    return "%s %s" % ("Enable" if action == "apply" else "Disable", short_name(fix))
 
 
 def confirm_cli(args):
@@ -355,6 +366,9 @@ def cmd_gui(args, fixes):
                 row.connect("notify::active", self.on_toggle)
                 group.add(row)
                 self.rows[fix.id] = [row, NOT_APPLIED]
+            self.summary = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER, halign=Gtk.Align.CENTER)
+            self.summary.add_css_class("heading")
+            self.summary.set_margin_bottom(6)
             self.apply_btn = Gtk.Button(label="Apply changes")
             self.apply_btn.add_css_class("suggested-action")
             self.apply_btn.add_css_class("pill")
@@ -363,6 +377,7 @@ def cmd_gui(args, fixes):
             self.apply_btn.set_margin_top(12)
             self.apply_btn.connect("clicked", self.on_apply)
             btn_group = Adw.PreferencesGroup()
+            btn_group.add(self.summary)
             btn_group.add(self.apply_btn)
             page.add(btn_group)
 
@@ -381,16 +396,20 @@ def cmd_gui(args, fixes):
             self.refresh()
 
         # -- state ---------------------------------------------------------
+        @staticmethod
+        def base_subtitle(fix, status):
+            note = {APPLIED: "Applied", NOT_APPLIED: "Not applied",
+                    NOT_APPLICABLE: "Not applicable on this machine", ERROR: "Could not check"}[status]
+            extra = "  (reboot needed)" if fix.reboot else ""
+            return "%s  -  %s%s" % (note, fix.summary, extra)
+
         def refresh(self):
             self._loading = True
             for fix in fixes:
                 status = detect(fix)
                 row, _ = self.rows[fix.id]
                 self.rows[fix.id][1] = status
-                note = {APPLIED: "Applied", NOT_APPLIED: "Not applied",
-                        NOT_APPLICABLE: "Not applicable on this machine", ERROR: "Could not check"}[status]
-                extra = "  (reboot needed)" if fix.reboot else ""
-                row.set_subtitle("%s  -  %s%s" % (note, fix.summary, extra))
+                row.set_subtitle(self.base_subtitle(fix, status))
                 row.set_active(status == APPLIED)
                 row.set_sensitive(usable and status in (APPLIED, NOT_APPLIED))
             self._loading = False
@@ -409,7 +428,17 @@ def cmd_gui(args, fixes):
         def on_toggle(self, *_):
             if getattr(self, "_loading", False):
                 return
-            n = len(self.pending())
+            todo = self.pending()
+            n = len(todo)
+            change = {f.id: act for f, act in todo}
+            for fix in fixes:
+                row, status = self.rows[fix.id]
+                if fix.id in change:
+                    row.set_subtitle("\u27a1 %s  (not done yet - tap Apply)" % action_label(fix, change[fix.id]))
+                else:
+                    row.set_subtitle(self.base_subtitle(fix, status))
+            self.summary.set_text("\n".join(action_label(f, a) for f, a in todo))
+            self.summary.set_visible(bool(todo))
             self.apply_btn.set_sensitive(usable and n > 0 and not self.busy)
             self.apply_btn.set_label("Apply %d change%s" % (n, "" if n == 1 else "s") if n else "Apply changes")
 
@@ -426,7 +455,9 @@ def cmd_gui(args, fixes):
             todo = self.pending()
             if not todo or self.busy:
                 return
-            dlg = Adw.MessageDialog(transient_for=self, heading=WARNING_TITLE, body=WARNING_BODY)
+            plan = "\n".join("\u2022 " + action_label(f, a) for f, a in todo)
+            dlg = Adw.MessageDialog(transient_for=self, heading=WARNING_TITLE,
+                                    body="This will:\n%s\n\n%s" % (plan, WARNING_BODY))
             dlg.add_response("cancel", "Cancel")
             dlg.add_response("go", "I understand - apply")
             dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)

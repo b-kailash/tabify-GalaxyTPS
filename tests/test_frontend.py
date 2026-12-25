@@ -76,6 +76,12 @@ class ConsentTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             self.assertFalse(self.mod.confirm_cli(self.ns(dry_run=False, yes=False)))
 
+    def test_action_labels_are_specific(self):
+        fix = self.ns(title="Auto-rotate (accelerometer driver)")
+        self.assertEqual(self.mod.short_name(fix), "Auto-rotate")
+        self.assertEqual(self.mod.action_label(fix, "revert"), "Disable Auto-rotate")
+        self.assertEqual(self.mod.action_label(fix, "apply"), "Enable Auto-rotate")
+
     def test_warning_text_mentions_bricking_and_no_warranty(self):
         self.assertIn("bricked", self.mod.WARNING_BODY)
         self.assertIn("NO WARRANTY", self.mod.WARNING_BODY)
