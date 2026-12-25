@@ -27,7 +27,7 @@ class FrontendTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         rows = json.loads(r.stdout)
         self.assertEqual({x["id"] for x in rows},
-                         {"audio-speakers", "accel-rotation", "osk-builtin"})
+                         {"audio-speakers", "accel-rotation", "osk-builtin", "wifi-ath10k-firmware"})
         for row in rows:
             self.assertIn(row["status"], ("applied", "not applied", "n/a", "error"))
 
