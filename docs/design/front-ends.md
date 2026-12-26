@@ -61,9 +61,9 @@ title, subtitle and description widgets parse markup (a raw `&` in a step summar
 body are plain text and are not escaped.
 
 Per-fix detection in the fix window runs in worker threads. A small GTK-free class (`detect_pool.DetectPool`) numbers each request per
-fix so the newest result wins, drops results after the window is closed and swallows errors raised after that. `[⚠️ UNVERIFIED]` It has run in a
-real Wayland session on a development machine (the window smoke tests, including a close while detection is in flight); the
-tablet session is the remaining check, and so is the dialog wrapper's main path there.
+fix so the newest result wins, drops results after the window is closed and swallows errors raised after that. It has run in real
+Wayland sessions on a development machine and on the tablet (the window smoke tests, including a close while detection is in
+flight).
 
 A failed save of the wizard's progress is reported (a toast in the window, a warning in the text wizard) and never stops a step.
 The windows must start and close without warnings. The only accepted stderr lines are GTK's own `gdk_frame_timings_presented` notice

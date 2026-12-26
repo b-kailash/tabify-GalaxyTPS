@@ -139,5 +139,5 @@ load alike:
 The scripts are run with `bash script`, so the execute bit is not needed to run them, but a clone should have them executable. The
 repository may live on a filesystem that ignores modes (CIFS, `core.fileMode=false`), so the mode is set in the git index with
 `git update-index --chmod=+x`. `tests/test_round2.py` reads only `git ls-files -s` (never the working-tree bit) and fails when a script
-is stored as 100644; it skips with a message when there is no git checkout. `[⚠️ UNVERIFIED]` That a fresh clone on the
-tablet's filesystem shows 100755 is confirmed only after the first push (VER4).
+is stored as 100644; it skips with a message when there is no git checkout. A fresh clone on the tablet shows 100755 in
+the index and 755 on disk (checked after the round-2 push).

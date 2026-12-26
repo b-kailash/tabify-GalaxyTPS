@@ -52,7 +52,7 @@ install, image-based Fedora, and the non-LTE model.
 * When GNOME changes its shell JavaScript API again, the keyboard patch will need a new rule or may become unnecessary.
 * Re-run the screenshot commands after any visual change.
 
-* Measured on the tablet: one `dnf5 remove --assumeno` plan takes about 0.75 s, and the whole wizard preview about 13 s. Planning once
+* Measured on the tablet: one `dnf5 remove --assumeno` plan takes about 0.75 s, and the whole wizard preview 13 to 17 s. Planning once
   therefore saves little time; its value is that the undo record matches what is removed.
 * Running the app again after setup shows the wizard again (applied steps are detected). `tabify-GalaxyTPS gui` goes straight to the
   fix window.
