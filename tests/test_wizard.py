@@ -351,6 +351,27 @@ class RemoveSoftwareFakeDnfTests(unittest.TestCase):
         self.assertEqual(removed, [])
         self.assertIn("nothing can be removed safely", r.stdout)
 
+    def plan_rc(self, dnf_body):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = make_fake_path(tmp, {"id": "echo 0", "dnf": dnf_body, "rpm": "exit 1"})
+            env = {"PATH": fake, "TABPRO_LIB": os.path.join(ROOT, "lib"), "TABPRO_STATE_DIR": tmp, "HOME": tmp}
+            r = subprocess.run(["bash", "-c", '. "$TABPRO_LIB/common.sh"; set +e; plan_remove foo; echo "rc=$?"'], env=env, capture_output=True, text=True)
+            return r.stdout.strip().splitlines()[-1], r.stderr
+
+    def test_dnf4_error_form_counts_as_refused(self):
+        # text captured from dnf 4.23 on Fedora 40 when a removal would take out a protected package
+        rc, err = self.plan_rc("printf 'Error: \\n Problem: The operation would result in removing the following protected packages: dnf\\n'; exit 1")
+        self.assertEqual(rc, "rc=2")
+        self.assertIn("REFUSED:", err)
+
+    def test_dnf4_plan_and_empty_result(self):
+        rc, _ = self.plan_rc("printf 'Removing:\\n foo x86_64 1.0 @System 1 B\\n\\nRemove  1 Package\\n\\nOperation aborted.\\n'; exit 1")
+        self.assertEqual(rc, "rc=0")
+        rc, err = self.plan_rc("printf 'No packages marked for removal.\\nNothing to do.\\nComplete!\\n'")
+        self.assertEqual(rc, "rc=2")
+        self.assertIn("no plan", err)
+
 
 class ProtectedPackageTests(unittest.TestCase):
     @classmethod

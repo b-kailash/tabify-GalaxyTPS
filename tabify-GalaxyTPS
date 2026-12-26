@@ -835,7 +835,7 @@ def cmd_gui(args, fixes):
 
             def ready():
                 if self.pool.busy:                     # rows are filled in by background detection
-                    raise RuntimeError("the fixes are still being checked in the background (waited for it, retrying)")
+                    raise RuntimeError("the fixes are still being checked in the background; retrying")
 
             def warn_shot():
                 modern = hasattr(Adw, "AlertDialog")   # an AlertDialog is drawn inside the window
@@ -1030,7 +1030,7 @@ def main(argv=None):
     cmd = args.cmd
     if defaulted:
         has_display = bool(os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY"))
-        unattended = bool(args.yes or args.preset or args.list or args.revert)
+        unattended = bool(args.yes or args.preset or args.list or args.revert or args.cli or args.dry_run)
         if not (has_display or sys.stdin.isatty() or unattended):
             ap.print_help(sys.stderr)          # nobody to ask: show how to use it instead of a wizard error
             return 2

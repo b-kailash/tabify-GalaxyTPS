@@ -198,4 +198,4 @@ selection made only of hardware steps runs nothing and exits 0.
 
 Running `tabify-GalaxyTPS` with no command starts the wizard (the window on a desktop, the text wizard otherwise). Options given
 without a command, for example `--dry-run`, are treated as options of `wizard`. With neither a display nor a terminal there is nobody to
-ask, so it prints the usage text to stderr and exits 2. The fix window and the text menu remain available as `gui` and `menu`.
+ask (unless `--cli`, `--dry-run`, `--yes`, `--preset`, `--list` or `--revert` is given, which is an explicit request), so it prints the usage text to stderr and exits 2. The fix window and the text menu remain available as `gui` and `menu`.

@@ -459,6 +459,10 @@ def cmd_wizard(core, args, fixes):
     every_step = load_steps(core, fixes)
     known = [s.id for s in every_step]
     only, skip = split_ids(args.only), split_ids(args.skip)
+    for flag, given, ids in (("--only", args.only, only), ("--skip", args.skip, skip)):
+        if given is not None and not ids:        # an empty shell variable must not mean "every step"
+            print(f"{flag} needs at least one step id", file=sys.stderr)
+            raise SystemExit(2)
     unknown = [i for i in only + skip if i not in known]
     if unknown:                                  # checked before anything is filtered out
         print("unknown step(s): {}\nknown: {}".format(", ".join(unknown), ", ".join(known)), file=sys.stderr)

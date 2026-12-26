@@ -55,8 +55,9 @@ screenshots in the README were produced on the tablet this way.
 No command means the wizard (see [wizard.md](wizard.md)); `gui` and `menu` are unchanged.
 
 Dialogs go through one function, `dialogs.ask_dialog`, which uses `Adw.AlertDialog` (libadwaita 1.5 and newer) and falls back to
-`Adw.MessageDialog` where it is missing, so the risk dialog and the close guard exist once. `[⚠️ UNVERIFIED]` The fallback has not been
-run on libadwaita older than 1.5. Text that comes from data is passed through `textutil.esc()` once, at the widget, because the libadwaita
+`Adw.MessageDialog` where it is missing, so the risk dialog and the close guard exist once. The fallback was run for real in a
+Fedora 39 container (libadwaita 1.4.8, no `AlertDialog`, Xvfb): the window smoke tests, including the risk dialog and close
+guard, pass there. Text that comes from data is passed through `textutil.esc()` once, at the widget, because the libadwaita
 title, subtitle and description widgets parse markup (a raw `&` in a step summary produced a Gtk warning). `AlertDialog` heading and
 body are plain text and are not escaped.
 
@@ -66,5 +67,6 @@ Wayland sessions on a development machine and on the tablet (the window smoke te
 flight).
 
 A failed save of the wizard's progress is reported (a toast in the window, a warning in the text wizard) and never stops a step.
-The windows must start and close without warnings. The only accepted stderr lines are GTK's own `gdk_frame_timings_presented` notice
-and PyGObject's `asyncio` deprecation notices; the smoke test fails on anything else.
+The windows must start and close without warnings. The only accepted stderr line is GTK's own `gdk_frame_timings_presented` notice; the
+smoke test fails on anything else. (PyGObject prints `asyncio` deprecation notices only when Python runs with `-W always`; the
+tests do not, so they are not allowlisted.)

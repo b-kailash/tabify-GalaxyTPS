@@ -224,6 +224,13 @@ class StepSelectionTests(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertIn("unknown step(s): nosuch", r.stderr)
 
+    def test_empty_only_or_skip_is_an_error_not_every_step(self):
+        for args in (("--only", ""), ("--only", ","), ("--skip", "")):
+            r = self.tool("wizard", *args, "--list")
+            self.assertEqual(r.returncode, 2, args)
+            self.assertIn("needs at least one step id", r.stderr)
+            self.assertEqual(r.stdout, "")
+
     def test_unknown_id_is_an_error_even_in_skip(self):
         self.assertEqual(self.tool("wizard", "--skip", "nosuch", "--list").returncode, 2)
 
@@ -289,6 +296,22 @@ class DefaultCommandTests(unittest.TestCase):
     def test_explicit_commands_are_unchanged(self):
         _, seen = self.run_main(["wizard", "--cli"])
         self.assertTrue(seen[0].cli)
+
+    def test_explicit_cli_or_dry_run_needs_no_display_or_terminal(self):
+        # nobody to ask, but --cli / --dry-run are explicit requests: the wizard runs (stubbed here), no usage text
+        saved = {k: os.environ.pop(k, None) for k in ("WAYLAND_DISPLAY", "DISPLAY")}
+        original_stdin, original_wizard, seen = sys.stdin, wizard.cmd_wizard, []
+        wizard.cmd_wizard = lambda c, args, fixes: seen.append(args) or 0
+        try:
+            with open(os.devnull, encoding="utf-8") as devnull:
+                sys.stdin = devnull
+                self.assertEqual(core.main(["--dry-run", "--cli"]), 0)
+        finally:
+            sys.stdin, wizard.cmd_wizard = original_stdin, original_wizard
+            for k, v in saved.items():
+                if v is not None:
+                    os.environ[k] = v
+        self.assertEqual(len(seen), 1)
 
     def test_no_display_and_no_terminal_prints_usage_and_exits_2(self):
         env = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "DISPLAY")}
@@ -444,11 +467,13 @@ class DetectPoolMainLoopTests(unittest.TestCase):
     def setUp(self):
         from gi.repository import GLib
         self.GLib, self.context, self.got = GLib, GLib.MainContext.new(), []
+        self.queued = threading.Event()               # set once deliver() has attached its idle source
 
     def to_main_loop(self, *args):
         source = self.GLib.idle_source_new()
         source.set_callback(lambda *_a: (self.got.append(args), False)[1])
         source.attach(self.context)
+        self.queued.set()
 
     def drain(self):
         while self.context.iteration(False):
@@ -461,17 +486,21 @@ class DetectPoolMainLoopTests(unittest.TestCase):
         self.drain()                                     # the loop runs while detection is still blocked
         self.assertEqual(self.got, [])
         release.set()
-        self.assertTrue(wait_until(lambda: not pool.busy))
+        self.assertTrue(self.queued.wait(5))             # delivery itself, not just busy turning false
         self.drain()
         self.assertEqual(self.got, [("a", "applied", None)])
 
     def test_callback_after_close_is_dropped(self):
-        release = threading.Event()
-        pool = DetectPool(lambda item: (release.wait(5), item)[1], self.to_main_loop)
+        release, finished = threading.Event(), threading.Event()
+        def detect(item):
+            release.wait(5)
+            return item
+        pool = DetectPool(detect, self.to_main_loop, on_idle=finished.set)
         pool.request("a", "applied")
         pool.close()
         release.set()
         self.assertTrue(wait_until(lambda: not pool.busy))
+        self.assertFalse(self.queued.wait(0.3))          # nothing was handed to the main loop
         self.drain()
         self.assertEqual(self.got, [])
 
@@ -493,10 +522,12 @@ def act():
         if mode == "guard":
             w.busy = True            # as if a root step were running: closing must ask first
             w.close()
+            print("GUARD window_alive=%%s" %% (w in Gtk.Window.list_toplevels() and w.get_visible()), flush=True)
         elif mode == "dialog" and hasattr(w, "pending"):
             fix = next(iter(w.fixes_by_id.values()))
             w.pending = lambda fix=fix: [(fix, "apply")]    # a pending change, whatever this machine reports
             w.on_apply(None)         # the risk dialog
+            print("DIALOG shown=%%s" %% (getattr(w, "warn_dialog", None) is not None), flush=True)
     return False
 def finish():
     for w in windows():
@@ -582,16 +613,19 @@ class WindowSmokeTests(unittest.TestCase):
         self.assertIn("MIDFLIGHT busy=True", r.stdout)         # it really was closed mid-detection
 
     def test_fix_window_risk_dialog_then_close(self):
-        self.run_window("dialog", 2500, "gui")
+        r = self.run_window("dialog", 2500, "gui")
+        self.assertIn("DIALOG shown=True", r.stdout)
 
     def test_fix_window_close_guard(self):
-        self.run_window("guard", 2500, "gui")
+        r = self.run_window("guard", 2500, "gui")
+        self.assertIn("GUARD window_alive=True", r.stdout)       # the first close() was intercepted
 
     def test_wizard_window_opens_and_closes(self):
         self.run_window("plain", 2500, "wizard")
 
     def test_wizard_window_close_guard(self):
-        self.run_window("guard", 2500, "wizard")
+        r = self.run_window("guard", 2500, "wizard")
+        self.assertIn("GUARD window_alive=True", r.stdout)
 
     def test_default_command_opens_the_wizard(self):
         self.run_window("plain", 2500)

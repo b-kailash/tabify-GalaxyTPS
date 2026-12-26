@@ -102,5 +102,6 @@ process, so it still works.
 dnf itself refuses (something installed needs the package) or times out. Every dnf call runs under `LC_ALL=C` and a 20 second timeout.
 When the combined plan is blocked, `remove-software` probes the candidates one at a time (at most 12), leaves out the ones dnf cannot
 remove on their own and any beyond the limit, plans the remaining set again, runs the same protected check on that plan, and shows it
-before removing. A result it cannot classify keeps the package out. If nothing is left it removes nothing. `[⚠️ UNVERIFIED]` The
-dnf4 wording that is recognised has been checked on one long package name only.
+before removing. A result it cannot classify keeps the package out. If nothing is left it removes nothing. The dnf4 wording
+(dnf 4.23 on Fedora 40) was checked with real removals of protected packages (`dnf`, `systemd`, `glibc`, `bash`: an `Error:` / `Problem:` text,
+counted as refused), a clean plan and an unknown package ("Nothing to do", counted as refused); a test pins those texts.
