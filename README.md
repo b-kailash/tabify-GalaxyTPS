@@ -63,6 +63,7 @@ can be **previewed** without changing anything, can be **skipped**, and can be *
   lists, gets a small backed-up compatibility patch. Treat that as unofficial.
 
 ```sh
+./tabify-GalaxyTPS                             # same as: wizard
 ./tabify-GalaxyTPS wizard                      # graphical wizard on a desktop, text wizard otherwise
 ./tabify-GalaxyTPS wizard --list               # all steps, their order and options
 ./tabify-GalaxyTPS wizard --dry-run --cli      # preview everything
@@ -117,7 +118,9 @@ themselves and quit).
 ```sh
 git clone https://github.com/b-kailash/tabify-GalaxyTPS
 cd tabify-GalaxyTPS
-./tabify-GalaxyTPS            # GUI on a desktop session, text menu otherwise
+./tabify-GalaxyTPS            # the setup wizard (same as: wizard); the window on a desktop, text otherwise
+./tabify-GalaxyTPS gui        # just the hardware-fix window
+./tabify-GalaxyTPS menu       # just the hardware-fix text menu
 ```
 
 Requirements: Python 3. The GUI needs GTK 4 and libadwaita (`python3-gobject`; present on Fedora Workstation).

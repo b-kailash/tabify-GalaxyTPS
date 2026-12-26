@@ -4,7 +4,10 @@
     python3 tools/gen-wizard-doc.py            write docs/WIZARD.md
     python3 tools/gen-wizard-doc.py --check    exit 1 if docs/WIZARD.md is out of date (used by the tests)
 """
-import importlib.machinery, importlib.util, os, sys
+import importlib.machinery
+import importlib.util
+import os
+import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -40,7 +43,7 @@ w = out.append
 w("# The setup wizard\n")
 w("A fresh Fedora install on the Galaxy TabPro S needs a handful of fixes and settings before it is pleasant to use. The wizard walks through them in a sensible order. Every step explains itself, has options, can be previewed without changing anything, can be skipped, and can be undone later.\n")
 w("## Starting it\n")
-w("```\ntabify-GalaxyTPS wizard                       # graphical wizard on a desktop, text wizard otherwise\ntabify-GalaxyTPS wizard --cli                 # force the text wizard\ntabify-GalaxyTPS wizard --list                # every step, its order and its options\ntabify-GalaxyTPS wizard --dry-run             # preview every step, change nothing\ntabify-GalaxyTPS --force wizard --yes --preset recommended   # unattended\ntabify-GalaxyTPS wizard --only repos,vlc      # just these steps\ntabify-GalaxyTPS wizard --skip remove-software\ntabify-GalaxyTPS wizard --revert vlc games    # undo steps\n```\n")
+w("```\ntabify-GalaxyTPS                              # same as: wizard\ntabify-GalaxyTPS wizard                       # graphical wizard on a desktop, text wizard otherwise\ntabify-GalaxyTPS wizard --cli                 # force the text wizard\ntabify-GalaxyTPS wizard --list                # every step, its order and its options\ntabify-GalaxyTPS wizard --dry-run             # preview every step, change nothing\ntabify-GalaxyTPS --force wizard --yes --preset recommended   # unattended\ntabify-GalaxyTPS wizard --only repos,vlc      # just these steps\ntabify-GalaxyTPS wizard --skip remove-software\ntabify-GalaxyTPS wizard --revert vlc games    # undo steps\n```\n")
 w("Run it as your normal user. Steps that need root ask for your password with `pkexec` (graphical) or `sudo` (text). It is safe to stop and start again: steps that are already in place are detected and shown as such, and the options you chose last time are remembered.\n")
 w("## Presets\n")
 w("- **Recommended** suggests every step marked recommended below, with its default options.\n- **Minimal** suggests only the safety snapshot, the update and the hardware fixes.\n- **Custom** suggests nothing; you pick each step.\n")
@@ -56,23 +59,27 @@ w("## Steps\n")
 cur = None
 for s in steps:
     if s.phase != cur:
-        cur = s.phase; w("\n### %s\n" % wizard.PHASE_NAMES.get(cur, cur))
-    w("#### `%s` - %s\n" % (s.id, s.title))
+        cur = s.phase
+        w(f"\n### {wizard.PHASE_NAMES.get(cur, cur)}\n")
+    w(f"#### `{s.id}` - {s.title}\n")
     flags = ["suggested by the Recommended preset" if s.recommended else "optional", "needs root" if s.root else "runs as you"]
-    if s.reboot: flags.append("reboot needed")
+    if s.reboot:
+        flags.append("reboot needed")
     flags.append("works on image-based Fedora" if s.atomic_ok else "not available on image-based Fedora")
-    w("%s.\n" % ", ".join(flags).capitalize())
+    w("{}.\n".format(", ".join(flags).capitalize()))
     w(s.description + "\n")
     if s.options:
         w("Options:\n")
         for o in s.options:
             if o.kind == "multi":
-                w("- **%s** (pick any). Default: %s. Choices: %s." % (o.label, o.describe(o.default), "; ".join(l for _v, l in o.choices)))
+                w("- **{}** (pick any). Default: {}. Choices: {}.".format(o.label, o.describe(o.default), "; ".join(label for _v, label in o.choices)))
             else:
-                w("- **%s**. Default: %s. Choices: %s." % (o.label, o.describe(o.default), "; ".join(l for _v, l in o.choices)))
+                w("- **{}**. Default: {}. Choices: {}.".format(o.label, o.describe(o.default), "; ".join(label for _v, label in o.choices)))
         w("")
-    if s.id in UNDO: w("Undo: " + UNDO[s.id] + "\n")
-    else: w("Undo: see the fix's own page (`tabify-GalaxyTPS help %s`).\n" % s.id)
+    if s.id in UNDO:
+        w("Undo: " + UNDO[s.id] + "\n")
+    else:
+        w(f"Undo: see the fix's own page (`tabify-GalaxyTPS help {s.id}`).\n")
 w("## Adding a step\n")
 w("A step is a folder under `steps/` with `step.conf`, `detect.sh`, `apply.sh` and `revert.sh`. `step.conf` holds `title`, `summary`, `description`, `phase`, `order`, `root`, `reboot`, `recommended`, `minimal`, `atomic=no` for steps that cannot work on image-based systems, and `option.NAME=Label|choice|default|value:Label,...` (or `multi`) lines. Options reach the scripts as `TABPRO_OPT_NAME`; `TABPRO_DRY_RUN=1` means preview. `detect.sh` exits 0 when applied, 1 when not, 2 when not applicable. The helpers in `lib/common.sh` (`opt`, `run`, `plan_remove`, `as_user`, `gs_set`, ...) handle options, previews, protected removals and user settings.\n")
 text = "\n".join(out)

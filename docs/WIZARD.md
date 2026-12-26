@@ -5,6 +5,7 @@ A fresh Fedora install on the Galaxy TabPro S needs a handful of fixes and setti
 ## Starting it
 
 ```
+tabify-GalaxyTPS                              # same as: wizard
 tabify-GalaxyTPS wizard                       # graphical wizard on a desktop, text wizard otherwise
 tabify-GalaxyTPS wizard --cli                 # force the text wizard
 tabify-GalaxyTPS wizard --list                # every step, its order and its options

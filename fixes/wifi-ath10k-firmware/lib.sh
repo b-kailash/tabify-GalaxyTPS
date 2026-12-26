@@ -1,3 +1,5 @@
+# shellcheck shell=bash
+# shellcheck disable=SC2034  # sourced by the fix scripts
 # shared by detect/apply/revert
 ATH_DIR=/lib/firmware/ath10k/QCA6174/hw3.0
 ATH_FILES="board.bin firmware-4.bin"

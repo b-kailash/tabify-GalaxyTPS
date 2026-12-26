@@ -4,8 +4,8 @@ All front ends sit on the same core: `load_fixes()`, `detect()`, `run_fix()`. No
 
 | Front end | Command | Best for |
 |---|---|---|
-| Window (fixes) | `tabify-GalaxyTPS gui` (default on a desktop) | choosing hardware fixes with switches |
-| Window (wizard) | `tabify-GalaxyTPS wizard` | guided setup on the tablet itself |
+| Window (fixes) | `tabify-GalaxyTPS gui` | choosing hardware fixes with switches |
+| Window (wizard) | `tabify-GalaxyTPS wizard` (default, also with no command) | guided setup on the tablet itself |
 | Text menu | `tabify-GalaxyTPS menu` | a terminal or SSH session |
 | Text wizard | `tabify-GalaxyTPS wizard --cli` | guided setup without a desktop |
 | Command line | `list`, `apply`, `revert`, `info`, `help` | scripts and automation |
@@ -49,3 +49,22 @@ screenshots in the README were produced on the tablet this way.
 * Minimum row height about 52 px, buttons at least 52 px high, and no hover-only controls.
 * No information is carried by colour alone: statuses are words ("Already applied", "Not applicable").
 * Text uses the system font and scale; nothing is hard-coded in pixels except button heights.
+
+## Default, dialogs and warnings
+
+No command means the wizard (see [wizard.md](wizard.md)); `gui` and `menu` are unchanged.
+
+Dialogs go through one function, `dialogs.ask_dialog`, which uses `Adw.AlertDialog` (libadwaita 1.5 and newer) and falls back to
+`Adw.MessageDialog` where it is missing, so the risk dialog and the close guard exist once. `[⚠️ UNVERIFIED]` The fallback has not been
+run on libadwaita older than 1.5. Text that comes from data is passed through `textutil.esc()` once, at the widget, because the libadwaita
+title, subtitle and description widgets parse markup (a raw `&` in a step summary produced a Gtk warning). `AlertDialog` heading and
+body are plain text and are not escaped.
+
+Per-fix detection in the fix window runs in worker threads. A small GTK-free class (`detect_pool.DetectPool`) numbers each request per
+fix so the newest result wins, drops results after the window is closed and swallows errors raised after that. `[⚠️ UNVERIFIED]` It has run in a
+real Wayland session on a development machine (the window smoke tests, including a close while detection is in flight); the
+tablet session is the remaining check, and so is the dialog wrapper's main path there.
+
+A failed save of the wizard's progress is reported (a toast in the window, a warning in the text wizard) and never stops a step.
+The windows must start and close without warnings. The only accepted stderr lines are GTK's own `gdk_frame_timings_presented` notice
+and PyGObject's `asyncio` deprecation notices; the smoke test fails on anything else.

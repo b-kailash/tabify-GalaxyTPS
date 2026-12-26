@@ -186,3 +186,16 @@ to create it. It refuses to edit while VLC is open, because VLC rewrites the fil
 
 Writes two `.desktop` files that start a Chromium-based browser with `--app=<url>`, plus simple vector icons. It picks the first
 Chromium-family browser it finds and warns that plain Chromium on Fedora usually lacks the DRM component.
+
+## Choosing steps
+
+`--only` and `--skip` take comma-separated and repeated ids. Ids are checked against the full list of steps before anything is
+filtered, so a typo is an error (exit status 2, "unknown step(s) ... known: ...") on every machine. `--only` is applied first, then
+`--skip`; duplicates are ignored. On a machine that is not a TabPro S the hardware steps are then left out and named in a notice; a
+selection made only of hardware steps runs nothing and exits 0.
+
+## Default command
+
+Running `tabify-GalaxyTPS` with no command starts the wizard (the window on a desktop, the text wizard otherwise). Options given
+without a command, for example `--dry-run`, are treated as options of `wizard`. With neither a display nor a terminal there is nobody to
+ask, so it prints the usage text to stderr and exits 2. The fix window and the text menu remain available as `gui` and `menu`.

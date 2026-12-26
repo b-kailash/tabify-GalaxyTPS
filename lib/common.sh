@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Shared helpers for fix scripts. Source with:  . "$TABPRO_LIB/common.sh"
 # Environment provided by the tabify-GalaxyTPS frontend:
 #   TABPRO_FIX_DIR  directory of the fix being run
@@ -23,10 +24,12 @@ is_tabpro_s() {
 
 # ---- package manager (dnf5 on current Fedora, dnf4 on older releases) ----------
 . /etc/os-release 2>/dev/null || true
+# shellcheck disable=SC2034  # read by the step scripts that source this file
 FEDORA_VERSION="${VERSION_ID:-0}"
 is_fedora() { [ "${ID:-}" = fedora ] || case " ${ID_LIKE:-} " in *" fedora "*) return 0 ;; *) return 1 ;; esac; }
 is_atomic() { [ -e /run/ostree-booted ]; }                 # Silverblue / Kinoite: rpm-ostree, not supported
 PM=""; PM_SKIP=""
+# shellcheck disable=SC2034  # PM_SKIP is read by the step scripts
 if have dnf5; then PM=dnf5; PM_SKIP=--skip-unavailable; elif have dnf; then PM=dnf; PM_SKIP=--skip-broken; fi
 
 pm_ready() {   # exit 2 (for detect scripts) when this system has no usable dnf
@@ -57,12 +60,12 @@ pkg_mark_user() {   # keep a package when its dependents go away
 
 # ---- wizard helpers ------------------------------------------------------------
 # Options chosen in the wizard arrive as TABPRO_OPT_<NAME> (upper case, - becomes _).
-opt()      { local v="TABPRO_OPT_$(printf %s "$1" | tr 'a-z-' 'A-Z_')"; printf '%s' "${!v-${2:-}}"; }
+opt()      { local v; v="TABPRO_OPT_$(printf %s "$1" | tr 'a-z-' 'A-Z_')"; printf '%s' "${!v-${2:-}}"; }
 has_item() { case ",$1," in *",$2,"*) return 0 ;; *) return 1 ;; esac; }   # has_item "a,b,c" b
 DRY="${TABPRO_DRY_RUN:-0}"
 # run CMD...  executes it, or only prints it in preview mode
 run() { if [ "$DRY" = 1 ]; then printf '  [preview] %s\n' "$*"; else "$@"; fi; }
-SYS_STATE=/var/lib/tabify-GalaxyTPS
+SYS_STATE="${TABPRO_STATE_DIR:-/var/lib/tabify-GalaxyTPS}"   # the override exists for tests
 ensure_state() { [ "$DRY" = 1 ] || mkdir -p "$SYS_STATE"; }   # never creates anything in preview
 user_state_dir() { printf '%s/.local/state/tabify-GalaxyTPS' "${TABPRO_HOME:-$HOME}"; }
 
@@ -88,17 +91,30 @@ PROTECTED_FAMILIES='gnome-shell|gdm|mutter|gnome-session|gnome-settings-daemon|g
 PROTECTED_EXACT='sudo|bash|coreutils|gtk4|libadwaita|python3|dbus|dbus-broker|dbus-daemon|polkit'
 PROTECTED_RE="(${PROTECTED_FAMILIES})(-.*)?|${PROTECTED_EXACT}"
 
-# plan_remove PKG... : print what dnf WOULD remove (dry run). Returns 1 if that
-# would take out something protected, so the caller can skip the group.
+# plan_remove PKG... : print the packages dnf WOULD remove (a dry run). Return codes:
+#   0  safe
+#   1  the plan would remove protected software        (stderr: PROTECTED:names)
+#   2  dnf cannot do it on its own: something installed needs the package, there is no plan,
+#      or dnf timed out                                  (stderr: REFUSED:reason)
+# Anything that cannot be classified is a 2, so an unclear result never adds a package to a removal.
+PLAN_TIMEOUT="${TABPRO_PLAN_TIMEOUT:-20}"
 plan_remove() {
-    local out names hit
-    out=$("$PM" remove --assumeno "$@" 2>&1 || true)
-    names=$(printf '%s\n' "$out" | sed -n -E 's/^ ([A-Za-z0-9_.+-]+) +(x86_64|noarch|i686|aarch64|armv7hl|ppc64le|s390x)( .*)?$/\1/p' | sort -u)
-    printf '%s\n' "$names"
-    if ! printf '%s\n' "$names" | grep -q .; then
-        printf 'PROTECTED:dnf refused the removal or produced no plan\n' >&2     # an empty plan is never "safe"
-        return 1
+    local out rc=0 names hit
+    out=$(LC_ALL=C timeout "$PLAN_TIMEOUT" "$PM" remove --assumeno "$@" 2>&1) || rc=$?
+    if [ "$rc" -eq 124 ]; then
+        printf 'REFUSED:dnf took longer than %ss\n' "$PLAN_TIMEOUT" >&2
+        return 2
     fi
+    names=$(printf '%s\n' "$out" | sed -n -E 's/^ ([A-Za-z0-9_.+-]+) +(x86_64|noarch|i686|aarch64|armv7hl|ppc64le|s390x)( .*)?$/\1/p' | sort -u)
+    if ! printf '%s\n' "$names" | grep -q .; then
+        if printf '%s\n' "$out" | grep -qiE 'problem with installed package|none of the providers|^Error:|^Problem'; then
+            printf 'REFUSED:something installed needs it\n' >&2
+        else
+            printf 'REFUSED:dnf produced no plan\n' >&2                 # an empty plan is never "safe"
+        fi
+        return 2
+    fi
+    printf '%s\n' "$names"
     hit=$(printf '%s\n' "$names" | grep -x -E "$PROTECTED_RE" || true)
     if [ -n "$hit" ]; then
         printf 'PROTECTED:%s\n' "$(echo $hit)" >&2

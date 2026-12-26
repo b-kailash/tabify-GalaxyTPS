@@ -1,9 +1,19 @@
-import json, os, subprocess, sys, unittest
+import json
+import os
+import re
+import subprocess
+import sys
+import unittest
 
 sys.dont_write_bytecode = True   # keep the tree free of .pyc files (they embed local paths)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOOL = os.path.join(ROOT, "tabify-GalaxyTPS")
+
+
+def read(path):
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
 
 
 def run(*args):
@@ -46,12 +56,12 @@ class FrontendTests(unittest.TestCase):
         for dirpath, dirs, files in os.walk(ROOT):
             dirs[:] = [d for d in dirs if d not in (".git", "__pycache__")]
             for f in files:
-                if f == "test_frontend.py":
-                    continue
+                if f == "test_frontend.py" or (f.startswith("egm_lite_") and f.endswith(".md")):
+                    continue                       # the second kind are local review notes, never committed
                 with open(os.path.join(dirpath, f), "rb") as fh:
                     data = fh.read()
                 for b in banned:
-                    self.assertNotIn(b, data, "%s contains %r" % (f, b))
+                    self.assertFalse(b in data, f"{f} contains {b!r}")
 
 
 class ConsentTests(unittest.TestCase):
@@ -59,7 +69,9 @@ class ConsentTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        import importlib.machinery, importlib.util, types
+        import importlib.machinery
+        import importlib.util
+        import types
         loader = importlib.machinery.SourceFileLoader("tabify_core", TOOL)
         spec = importlib.util.spec_from_loader("tabify_core", loader)
         cls.mod = importlib.util.module_from_spec(spec)
@@ -72,7 +84,8 @@ class ConsentTests(unittest.TestCase):
 
     def test_non_interactive_without_yes_is_refused(self):
         # under the test runner stdin is not a tty
-        import io, contextlib
+        import io
+        import contextlib
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             self.assertFalse(self.mod.confirm_cli(self.ns(dry_run=False, yes=False)))
 
@@ -99,10 +112,10 @@ class DocsTests(unittest.TestCase):
         for fid in self.fix_ids():
             path = os.path.join(ROOT, "docs", "fixes", fid + ".md")
             self.assertTrue(os.path.isfile(path), "missing doc for " + fid)
-            text = open(path, encoding="utf-8").read()
+            text = read(path)
             for sec in self.SECTIONS:
-                self.assertIn(sec, text, "%s lacks %r" % (fid, sec))
-            self.assertIn("`%s`" % fid, text)
+                self.assertIn(sec, text, f"{fid} lacks {sec!r}")
+            self.assertIn(f"`{fid}`", text)
 
     def test_help_shows_each_fix_like_a_manual_page(self):
         for fid in self.fix_ids():
@@ -125,19 +138,19 @@ class DocsTests(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
 
     def test_readme_links_every_fix_doc_and_relative_links_resolve(self):
-        import re
-        readme = open(os.path.join(ROOT, "README.md"), encoding="utf-8").read()
+        readme = read(os.path.join(ROOT, "README.md"))
         for fid in self.fix_ids():
-            self.assertIn("docs/fixes/%s.md" % fid, readme)
+            self.assertIn(f"docs/fixes/{fid}.md", readme)
         docs = os.path.join(ROOT, "docs", "fixes")
         for name in os.listdir(docs):
             base = docs
-            for target in re.findall(r"\]\((?!https?://|#)([^)]+)\)", open(os.path.join(docs, name), encoding="utf-8").read()):
+            for target in re.findall(r"\]\((?!https?://|#)([^)]+)\)", read(os.path.join(docs, name))):
                 self.assertTrue(os.path.exists(os.path.normpath(os.path.join(base, target.split("#")[0]))),
-                                "%s links to missing %s" % (name, target))
+                                f"{name} links to missing {target}")
 
     def test_markdown_parser_handles_lists_code_and_tables(self):
-        import importlib.machinery, importlib.util
+        import importlib.machinery
+        import importlib.util
         loader = importlib.machinery.SourceFileLoader("tabify_docs", TOOL)
         spec = importlib.util.spec_from_loader("tabify_docs", loader)
         mod = importlib.util.module_from_spec(spec)

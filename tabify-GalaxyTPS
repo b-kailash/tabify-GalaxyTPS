@@ -18,6 +18,7 @@ detect.sh exit codes: 0 = applied, 1 = not applied, 2 = not applicable here.
 import re
 import shutil
 import argparse
+import contextlib
 import json
 import os
 import pwd
@@ -29,6 +30,9 @@ import threading
 ROOT = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, ROOT)
 FIXES_DIR = os.path.join(ROOT, "fixes")
+from detect_pool import DetectPool  # noqa: E402  (after sys.path is set)
+from dialogs import ask_dialog  # noqa: E402
+from textutil import esc  # noqa: E402
 LIB_DIR = os.path.join(ROOT, "lib")
 LIMITS_FILE = os.path.join(ROOT, "docs", "KNOWN-LIMITATIONS.md")
 DOCS_DIR = os.path.join(ROOT, "docs")
@@ -52,7 +56,7 @@ def short_name(fix):
 
 def action_label(fix, action):
     """The exact change a pending toggle will make, e.g. 'Disable Auto-rotate'."""
-    return "%s %s" % ("Enable" if action == "apply" else "Disable", short_name(fix))
+    return "{} {}".format("Enable" if action == "apply" else "Disable", short_name(fix))
 
 
 # ----------------------------------------------------------------------------
@@ -64,7 +68,7 @@ def doc_path(topic_id):
 
 
 def doc_url(topic_id):
-    return "%s/blob/main/docs/fixes/%s.md" % (REPO_URL, topic_id)
+    return f"{REPO_URL}/blob/main/docs/fixes/{topic_id}.md"
 
 
 def doc_topics(fixes):
@@ -131,8 +135,8 @@ def md_blocks(text):
             cells = [[c.strip() for c in r.strip().strip("|").split("|")] for r in rows]
             has_header = len(cells) > 1 and all(re.fullmatch(r":?-{3,}:?", c) for c in cells[1])
             for row in cells[2 if has_header else 0:]:
-                head = row[0] if row[0].startswith("`") else "**%s**" % row[0]
-                blocks.append(("bullet", ("%s: %s" % (head, " ".join(row[1:]))) if len(row) > 1 else row[0]))
+                head = row[0] if row[0].startswith("`") else f"**{row[0]}**"
+                blocks.append(("bullet", ("{}: {}".format(head, " ".join(row[1:]))) if len(row) > 1 else row[0]))
             continue
         m = re.match(r"\s*[*-]\s+(.*)", line)
         if m:
@@ -205,10 +209,9 @@ def render_man(text, width=80, color=False):
                         pieces += [ln[cur:a2 - start], bold + ln[a2 - start:b2 - start] + reset]
                         cur = b2 - start
                 ln = "".join(pieces) + ln[cur:]
+            lead = " " * indent
             if bullet:
-                lead = " " * indent + (bullet + " " if n == 0 else " " * (len(bullet) + 1))
-            else:
-                lead = " " * indent
+                lead += bullet + " " if n == 0 else " " * (len(bullet) + 1)
             out.append(lead + ln)
         return "\n".join(out)
 
@@ -256,10 +259,8 @@ def show_paged(text, no_pager=False):
         if argv and shutil.which(argv[0]):
             try:
                 p = subprocess.Popen(argv, stdin=subprocess.PIPE)
-                try:
+                with contextlib.suppress(BrokenPipeError):
                     p.communicate(text.encode("utf-8"))
-                except BrokenPipeError:
-                    pass
                 return
             except OSError:
                 pass
@@ -288,7 +289,7 @@ def cmd_help(args, fixes):
         return 0
     topic = find_topic(fixes, args.topic)
     if topic is None:
-        print("No manual page for %r. Available: %s" % (args.topic, ", ".join(t[0] for t in topics)), file=sys.stderr)
+        print("No manual page for {!r}. Available: {}".format(args.topic, ", ".join(t[0] for t in topics)), file=sys.stderr)
         return 2
     return show_topic(topic, no_pager=args.no_pager, plain=args.plain)
 
@@ -297,11 +298,11 @@ def show_topic(topic, no_pager=False, plain=False):
     name, title, path, url = topic
     md = read_doc(path)
     if md is None:
-        print("%s not found. Online: %s" % (os.path.relpath(path, ROOT), url), file=sys.stderr)
+        print(f"{os.path.relpath(path, ROOT)} not found. Online: {url}", file=sys.stderr)
         return 1
     tty = sys.stdout.isatty() and not no_pager and not plain
     width = min(shutil.get_terminal_size((80, 24)).columns, 80) if sys.stdout.isatty() else 80
-    show_paged(render_man(md, width=width, color=tty) + "\nOnline: %s\n" % url, no_pager=no_pager or plain)
+    show_paged(render_man(md, width=width, color=tty) + f"\nOnline: {url}\n", no_pager=no_pager or plain)
     return 0
 
 
@@ -362,7 +363,7 @@ def find_fixes(ids, fixes):
     by_id = {f.id: f for f in fixes}
     missing = [i for i in ids if i not in by_id]
     if missing:
-        sys.exit("unknown fix id(s): %s\nknown: %s" % (", ".join(missing), ", ".join(by_id)))
+        sys.exit("unknown fix id(s): {}\nknown: {}".format(", ".join(missing), ", ".join(by_id)))
     return [by_id[i] for i in ids]
 
 
@@ -381,7 +382,7 @@ def hardware_check():
     """Return (ok, description)."""
     vendor, product = read_dmi("sys_vendor"), read_dmi("product_name")
     ok = vendor == "SAMSUNG ELECTRONICS CO., LTD." and product in ("Galaxy TabPro S", "Galaxy TabPro S LTE")
-    return ok, "%s %s" % (vendor or "unknown vendor", product or "unknown product")
+    return ok, "{} {}".format(vendor or "unknown vendor", product or "unknown product")
 
 
 def invoking_user():
@@ -424,7 +425,7 @@ def detect(fix):
 def build_command(fix, action, elevator):
     """Command line that runs <action>.sh with the right privileges."""
     script = fix.script(action)
-    env = ["%s=%s" % kv for kv in script_env(fix).items()]
+    env = ["{}={}".format(*kv) for kv in script_env(fix).items()]
     user = invoking_user()
     if fix.root and os.geteuid() != 0:
         return [elevator, "env"] + env + ["bash", script]
@@ -440,9 +441,14 @@ def run_fix(fix, action, elevator="sudo", dry_run=False, on_output=None):
         line = "[dry-run] would run: " + " ".join(cmd)
         (on_output or print)(line + "\n")
         return 0
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+    out = on_output or (lambda s: print(s, end=""))
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+    except (FileNotFoundError, PermissionError) as exc:
+        out(f"!! cannot start {cmd[0]} ({exc.strerror or exc}). Install it (sudo, or polkit for pkexec) or run as root.\n")
+        return 127
     for line in proc.stdout:
-        (on_output or (lambda s: print(s, end="")))(line)
+        out(line)
     return proc.wait()
 
 
@@ -450,20 +456,20 @@ def do_action(fix, action, args_force, elevator, dry_run, on_output=None):
     out = on_output or (lambda s: print(s, end=""))
     status = detect(fix)
     if status == NOT_APPLICABLE:
-        out("-- %s: not applicable on this machine, skipping\n" % fix.id)
+        out(f"-- {fix.id}: not applicable on this machine, skipping\n")
         return 0
     if action == "apply" and status == APPLIED and not args_force:
-        out("-- %s: already applied (use --force to redo)\n" % fix.id)
+        out(f"-- {fix.id}: already applied (use --force to redo)\n")
         return 0
     if action == "revert" and status == NOT_APPLIED and not args_force:
-        out("-- %s: not applied, nothing to undo\n" % fix.id)
+        out(f"-- {fix.id}: not applied, nothing to undo\n")
         return 0
-    out("== %s %s: %s\n" % (action, fix.id, fix.title))
+    out(f"== {action} {fix.id}: {fix.title}\n")
     rc = run_fix(fix, action, elevator, dry_run, on_output)
     if rc != 0:
         out("!! %s %s failed (exit code %d)\n" % (action, fix.id, rc))
     elif fix.reboot and action == "apply" and not dry_run:
-        out("-- %s: a reboot is needed for this to take effect\n" % fix.id)
+        out(f"-- {fix.id}: a reboot is needed for this to take effect\n")
     return rc
 
 
@@ -477,12 +483,12 @@ def cmd_list(args, fixes):
         print(json.dumps(rows, indent=2))
         return 0
     ok, desc = hardware_check()
-    print("Machine: %s%s" % (desc, "" if ok else "   (NOT a Galaxy TabPro S - fixes will refuse to run)"))
+    print("Machine: {}{}".format(desc, "" if ok else "   (NOT a Galaxy TabPro S - fixes will refuse to run)"))
     print()
     mark = {APPLIED: "[x]", NOT_APPLIED: "[ ]", NOT_APPLICABLE: "[-]", ERROR: "[?]"}
     for r in rows:
         print("%s %-16s %-12s %s" % (mark[r["status"]], r["id"], r["status"], r["title"]))
-        print("    %s" % r["summary"])
+        print("    {}".format(r["summary"]))
     print("\n[x] applied   [ ] not applied   [-] not applicable here   [?] could not check")
     print("Read the details of a fix with:  tabify-GalaxyTPS help <id>")
     return 0
@@ -491,8 +497,8 @@ def cmd_list(args, fixes):
 def require_hardware(force):
     ok, desc = hardware_check()
     if not ok and not force:
-        sys.exit("This does not look like a Samsung Galaxy TabPro S (%s).\n"
-                 "Several fixes write hardware registers; refusing to continue. Use --force to override." % desc)
+        sys.exit(f"This does not look like a Samsung Galaxy TabPro S ({desc}).\n"
+                 "Several fixes write hardware registers; refusing to continue. Use --force to override.")
 
 
 def cmd_apply_revert(action, args, fixes):
@@ -575,7 +581,7 @@ def cmd_gui(args, fixes):
         gi.require_version("Adw", "1")
         from gi.repository import Adw, Gdk, GLib, Graphene, Gtk
     except (ImportError, ValueError) as exc:
-        print("GUI not available (%s). Falling back to the text menu." % exc, file=sys.stderr)
+        print(f"GUI not available ({exc}). Falling back to the text menu.", file=sys.stderr)
         return cmd_menu(args, fixes)
 
     hw_ok, hw_desc = hardware_check()
@@ -593,7 +599,11 @@ def cmd_gui(args, fixes):
             self.set_default_size(720, 900)
             self.rows = {}        # fix id -> (SwitchRow, current status)
             self.busy = False
+            self.fixes_by_id = {f.id: f for f in fixes}
+            self.pool = DetectPool(detect, lambda key, status, error: GLib.idle_add(self.on_detected, key, status, error),
+                                   on_idle=lambda: GLib.idle_add(self.on_detect_idle))
             self.connect("close-request", self.on_close_request)
+            self.connect("destroy", lambda *_: self.pool.close())
 
             toolbar = Adw.ToolbarView()
             header = Adw.HeaderBar()
@@ -604,7 +614,7 @@ def cmd_gui(args, fixes):
             toolbar.add_top_bar(header)
 
             if not usable:
-                banner = Adw.Banner(title="This is not a Galaxy TabPro S (%s). Fixes are disabled." % hw_desc)
+                banner = Adw.Banner(title=esc(f"This is not a Galaxy TabPro S ({hw_desc}). Fixes are disabled."))
                 banner.set_revealed(True)
                 toolbar.add_top_bar(banner)
 
@@ -614,7 +624,7 @@ def cmd_gui(args, fixes):
                 description="Switch on a fix to apply it, switch off one that is applied to undo it, then tap Apply changes.")
             page.add(group)
             for fix in fixes:
-                row = Adw.SwitchRow(title=fix.title)
+                row = Adw.SwitchRow(title=esc(fix.title))
                 row.add_css_class("fix-row")
                 row.set_title_lines(2)
                 row.set_subtitle_lines(4)
@@ -679,19 +689,39 @@ def cmd_gui(args, fixes):
             note = {APPLIED: "Applied", NOT_APPLIED: "Not applied",
                     NOT_APPLICABLE: "Not applicable on this machine", ERROR: "Could not check"}[status]
             extra = "  (reboot needed)" if fix.reboot else ""
-            return "%s  -  %s%s" % (note, fix.summary, extra)
+            return esc(f"{note}  -  {fix.summary}{extra}")
 
         def refresh(self):
-            self._loading = True
+            """Detect every fix in the background; each result updates its row when it arrives."""
             for fix in fixes:
-                status = detect(fix)
-                row, _ = self.rows[fix.id]
-                self.rows[fix.id][1] = status
+                self.rows[fix.id][0].set_sensitive(False)
+                self.pool.request(fix.id, fix)
+            self.on_toggle()
+
+        def on_detect_idle(self):
+            """All detections finished: the Apply button may be enabled now."""
+            if not self.pool.closed:
+                self.on_toggle()
+            return False
+
+        def on_detected(self, key, status, error):
+            """Runs on the main loop for the newest result of one fix."""
+            if self.pool.closed:
+                return False
+            if status is None or error is not None:
+                status = ERROR
+            fix = self.fixes_by_id[key]
+            row, _ = self.rows[key]
+            self.rows[key][1] = status
+            self._loading = True
+            try:
                 row.set_subtitle(self.base_subtitle(fix, status))
                 row.set_active(status == APPLIED)
                 row.set_sensitive(usable and status in (APPLIED, NOT_APPLIED))
-            self._loading = False
+            finally:
+                self._loading = False
             self.on_toggle()
+            return False
 
         def pending(self):
             todo = []
@@ -712,12 +742,12 @@ def cmd_gui(args, fixes):
             for fix in fixes:
                 row, status = self.rows[fix.id]
                 if fix.id in change:
-                    row.set_subtitle("\u27a1 %s  (not done yet - tap Apply)" % action_label(fix, change[fix.id]))
+                    row.set_subtitle(esc(f"\u27a1 {action_label(fix, change[fix.id])}  (not done yet - tap Apply)"))
                 else:
                     row.set_subtitle(self.base_subtitle(fix, status))
             self.summary.set_text("\n".join(action_label(f, a) for f, a in todo))
             self.summary.set_visible(bool(todo))
-            self.apply_btn.set_sensitive(usable and n > 0 and not self.busy)
+            self.apply_btn.set_sensitive(usable and n > 0 and not self.busy and not self.pool.busy)
             self.apply_btn.set_label("Apply %d change%s" % (n, "" if n == 1 else "s") if n else "Apply changes")
 
         # -- actions -------------------------------------------------------
@@ -738,16 +768,11 @@ def cmd_gui(args, fixes):
             """Closing while a root step runs would leave a package transaction running unattended."""
             if not self.busy or getattr(self, "close_confirmed", False):
                 return False
-            dlg = Adw.MessageDialog(transient_for=self, heading="A step is still running",
-                                    body="Closing now leaves the running change unattended. It will carry on in the background "
-                                         "and you will not see whether it finishes. Wait for it unless you must stop.")
-            dlg.add_response("wait", "Keep waiting")
-            dlg.add_response("close", "Close anyway")
-            dlg.set_response_appearance("close", Adw.ResponseAppearance.DESTRUCTIVE)
-            dlg.set_default_response("wait")
-            dlg.set_close_response("wait")
-            dlg.connect("response", lambda _d, r: (setattr(self, "close_confirmed", True), self.close()) if r == "close" else None)
-            dlg.present()
+            ask_dialog(Adw, self, "A step is still running",
+                       "Closing now leaves the running change unattended. It will carry on in the background "
+                       "and you will not see whether it finishes. Wait for it unless you must stop.",
+                       [("wait", "Keep waiting"), ("close", "Close anyway")], "wait", destructive="close",
+                       on_response=lambda r: (setattr(self, "close_confirmed", True), self.close()) if r == "close" else None)
             return True
 
         def on_apply(self, _btn):
@@ -755,16 +780,9 @@ def cmd_gui(args, fixes):
             if not todo or self.busy:
                 return
             plan = "\n".join("\u2022 " + action_label(f, a) for f, a in todo)
-            dlg = Adw.MessageDialog(transient_for=self, heading=WARNING_TITLE,
-                                    body="This will:\n%s\n\n%s" % (plan, WARNING_BODY))
-            dlg.add_response("cancel", "Cancel")
-            dlg.add_response("go", "I understand - apply")
-            dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
-            dlg.set_default_response("cancel")
-            dlg.set_close_response("cancel")
-            dlg.connect("response", lambda _d, r: self.start(todo) if r == "go" else None)
-            self.warn_dialog = dlg
-            dlg.present()
+            self.warn_dialog = ask_dialog(Adw, self, WARNING_TITLE, f"This will:\n{plan}\n\n{WARNING_BODY}",
+                                          [("cancel", "Cancel"), ("go", "I understand - apply")], "cancel", destructive="go",
+                                          on_response=lambda r: self.start(todo) if r == "go" else None)
 
         def start(self, todo):
             self.busy = True
@@ -777,13 +795,13 @@ def cmd_gui(args, fixes):
                 try:
                     rc = do_action(fix, action, False, "pkexec", False, self.append)
                 except Exception as exc:                      # never leave the window stuck in "busy"
-                    self.append("!! unexpected error: %s\n" % exc)
+                    self.append(f"!! unexpected error: {exc}\n")
                     rc = 1
                 failures += 1 if rc else 0
             def done():
                 self.busy = False                            # refresh() reads it to enable the Apply button
                 self.refresh()
-                self.toasts.add_toast(Adw.Toast(title="Done" if not failures else "%d step(s) failed - see the log" % failures))
+                self.toasts.add_toast(Adw.Toast(title=esc("Done" if not failures else "%d step(s) failed - see the log" % failures)))
                 return False
             GLib.idle_add(done)
 
@@ -801,20 +819,28 @@ def cmd_gui(args, fixes):
 
         def run_shots(self, outdir):
             os.makedirs(outdir, exist_ok=True)
-            shot = lambda name: self.snap(self, os.path.join(outdir, name))
+            def shot(name):
+                self.snap(self, os.path.join(outdir, name))
+
             state = {}
 
             def toggle_off():
-                for fix in fixes:
-                    row, status = self.rows[fix.id]
-                    if status == APPLIED and row.get_sensitive():
-                        state["row"] = row
-                        row.set_active(False)
-                        return
+                """Flip one applied fix off (or, when nothing is applied, one fix on) so there is a pending change."""
+                usable_rows = [(row, status) for row, status in (self.rows[f.id] for f in fixes) if row.get_sensitive()]
+                for row, status in sorted(usable_rows, key=lambda item: item[1] != APPLIED):
+                    state["row"], state["was"] = row, status == APPLIED
+                    row.set_active(status != APPLIED)
+                    return
+                raise RuntimeError("no fix row is usable")
+
+            def ready():
+                if self.pool.busy:                     # rows are filled in by background detection
+                    raise RuntimeError("the fixes are still being checked in the background (waited for it, retrying)")
 
             def warn_shot():
-                self.snap(self.warn_dialog, os.path.join(outdir, "warning.png"))
-                self.warn_dialog.close()
+                modern = hasattr(Adw, "AlertDialog")   # an AlertDialog is drawn inside the window
+                self.snap(self if modern else self.warn_dialog, os.path.join(outdir, "warning.png"))
+                getattr(self.warn_dialog, "force_close", self.warn_dialog.close)()
 
             def info_shot():
                 self.snap(self.info_window, os.path.join(outdir, "limitations.png"))
@@ -838,11 +864,10 @@ def cmd_gui(args, fixes):
                                 return hit
                             w = w.get_next_sibling()
                     sw = find(row)
-                    print("DEBUG row.active=%s switch.active=%s switch.state=%s css=%s sensitive=%s" % (
-                        row.get_active(), sw.get_active(), sw.get_state(), sw.get_css_classes(), sw.get_sensitive()), flush=True)
+                    print(f"DEBUG row.active={row.get_active()} switch.active={sw.get_active()} switch.state={sw.get_state()} css={sw.get_css_classes()} sensitive={sw.get_sensitive()}", flush=True)
 
-            seq = [lambda: shot("main.png"), toggle_off, pending_shot,
-                   lambda: self.on_apply(None), warn_shot, lambda: state["row"].set_active(True),
+            seq = [lambda: (ready(), shot("main.png")), toggle_off, pending_shot,
+                   lambda: self.on_apply(None), warn_shot, lambda: state["row"].set_active(state["was"]),
                    lambda: self.on_info(None), info_shot,
                    lambda: self.show_doc(fixes[0].title, doc_path(fixes[0].id), doc_url(fixes[0].id)), details_shot,
                    lambda: self.get_application().quit()]
@@ -874,7 +899,7 @@ def cmd_gui(args, fixes):
             """Open a documentation page in a window, with a link to it on GitHub."""
             text = read_doc(path)
             if text is None:
-                text = "# Not found\n\n%s is missing. The page is online:\n\n%s\n" % (os.path.relpath(path, ROOT), url)
+                text = f"# Not found\n\n{os.path.relpath(path, ROOT)} is missing. The page is online:\n\n{url}\n"
             dlg = Adw.Window(transient_for=self, modal=True, title=title, default_width=600, default_height=720)
             tv = Gtk.TextView(editable=False, cursor_visible=False, wrap_mode=Gtk.WrapMode.WORD,
                               left_margin=20, right_margin=20, top_margin=16, bottom_margin=24)
@@ -915,13 +940,18 @@ def cmd_gui(args, fixes):
                 if kind in ("h1", "h2", "h3"):
                     put(body + "\n", "h1" if kind == "h1" else "h2")
                 elif kind == "bullet":
-                    put("\u2022  ", "item"); inline(body, "item"); put("\n", "item")
+                    put("\u2022  ", "item")
+                    inline(body, "item")
+                    put("\n", "item")
                 elif kind.startswith("number:"):
-                    put(kind.split(":")[1] + ".  ", "item"); inline(body, "item"); put("\n", "item")
+                    put(kind.split(":")[1] + ".  ", "item")
+                    inline(body, "item")
+                    put("\n", "item")
                 elif kind == "code":
                     put(body + "\n", "codeblock")
                 else:
-                    inline(body, "para"); put("\n", "para")
+                    inline(body, "para")
+                    put("\n", "para")
 
     class App(Adw.Application):
         def __init__(self):
@@ -975,25 +1005,35 @@ def main(argv=None):
     wp.add_argument("-y", "--yes", action="store_true", help="accept the use-at-your-own-risk warning without asking")
     wp.add_argument("--dry-run", action="store_true", help="preview every step, change nothing")
     wp.add_argument("--list", action="store_true", help="list the steps, their order and options")
-    wp.add_argument("--only", metavar="ID,ID", help="run only these steps")
-    wp.add_argument("--skip", metavar="ID,ID", help="leave these steps out")
+    wp.add_argument("--only", metavar="ID,ID", action="append", help="run only these steps (comma-separated or repeated)")
+    wp.add_argument("--skip", metavar="ID,ID", action="append", help="leave these steps out (comma-separated or repeated)")
     wp.add_argument("--revert", nargs="+", metavar="ID", help="undo these steps")
     wp.add_argument("--screenshot-dir", metavar="DIR", help="render the README screenshots into DIR and exit")
     ip = sub.add_parser("info", help="known limitations (same as: help limitations)")
     ip.add_argument("--no-pager", action="store_true")
     ip.add_argument("--plain", action="store_true")
 
+    argv = sys.argv[1:] if argv is None else list(argv)
+    # With no command the wizard runs; options given without a command (--dry-run, --preset X, --only X) are its options.
+    # Look for a known command word instead of pre-parsing: the value of --preset or --only would be taken for one.
+    defaulted = not any(a in sub.choices for a in argv) and not any(a in ("-h", "--help") for a in argv)
+    if defaulted:
+        # the global flag stays in front of the command; everything else is the wizard's
+        argv = [a for a in argv if a == "--force"] + ["wizard"] + [a for a in argv if a != "--force"]
     args = ap.parse_args(argv)
     if getattr(args, "force_sub", False):
         args.force = True
     fixes = load_fixes()
     if not fixes:
-        sys.exit("no fixes found in %s" % FIXES_DIR)
+        sys.exit(f"no fixes found in {FIXES_DIR}")
 
     cmd = args.cmd
-    if cmd is None:
-        graphical = bool(os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY"))
-        cmd = "gui" if graphical else "menu"
+    if defaulted:
+        has_display = bool(os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY"))
+        unattended = bool(args.yes or args.preset or args.list or args.revert)
+        if not (has_display or sys.stdin.isatty() or unattended):
+            ap.print_help(sys.stderr)          # nobody to ask: show how to use it instead of a wizard error
+            return 2
     if cmd == "list":
         return cmd_list(args, fixes)
     if cmd in ("apply", "revert"):

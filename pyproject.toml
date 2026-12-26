@@ -1,0 +1,17 @@
+# Tool settings only; this project is not packaged.
+[tool.ruff]
+line-length = 140
+target-version = "py39"
+extend-include = ["tabify-GalaxyTPS"]          # the extensionless main script
+extend-exclude = ["docs"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "UP", "SIM"]
+ignore = [
+    "E501",    # long lines: long help text and messages are kept readable in one piece
+    "E402",    # the main script adds its own directory to sys.path before importing helpers
+    "UP031",   # converted wherever it is mechanical; the rest use %-22s padding or inline conditionals and read fine
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["E702", "E701"]

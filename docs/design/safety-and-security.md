@@ -84,3 +84,23 @@ copy) are given back to the user.
 
 The repository must not contain a person's name, email, hostname, IP address or home path. Commits use the GitHub no-reply address. A
 test (`test_frontend.py`) scans tracked files for personal patterns and fails the build if it finds them.
+
+## Input from the state file
+
+`wizard.json` is user-writable, so its option values are checked against the step's declared choices before they reach a root script
+(see [fix-and-step-contract.md](fix-and-step-contract.md)). A tampered value falls back to the default.
+
+## Missing elevator
+
+If `sudo` or `pkexec` is not installed, `run_fix` reports "cannot start sudo (...)" (or pkexec) through the normal output callback and returns 127;
+the window and the text wizard show it like any failed step, and the text wizard's final exit code is 1. Preview never starts a
+process, so it still works.
+
+## Why a removal was refused
+
+`plan_remove` reports two different refusals. **Protected**: the plan would remove a protected package or family. **Not removable**:
+dnf itself refuses (something installed needs the package) or times out. Every dnf call runs under `LC_ALL=C` and a 20 second timeout.
+When the combined plan is blocked, `remove-software` probes the candidates one at a time (at most 12), leaves out the ones dnf cannot
+remove on their own and any beyond the limit, plans the remaining set again, runs the same protected check on that plan, and shows it
+before removing. A result it cannot classify keeps the package out. If nothing is left it removes nothing. `[⚠️ UNVERIFIED]` The
+dnf4 wording that is recognised has been checked on one long package name only.

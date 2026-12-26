@@ -120,3 +120,24 @@ by hand. This was chosen over guessing, because wrongly removing a user's own so
 5. Add an entry to the undo table in `tools/gen-wizard-doc.py`, regenerate `docs/WIZARD.md` with `python3 tools/gen-wizard-doc.py`, and run
    `python3 -m unittest discover -s tests` (a test fails when `WIZARD.md` is out of date).
 6. Test it in a Fedora container (preview and real) and, for user-level steps, on a real session.
+
+## Option values are untrusted input
+
+Option values reach root scripts as `TABPRO_OPT_*`, and they can come from `wizard.json` in the user's home, which any process of that
+user can edit. `wizard.clean_values(step, raw)` is the single place that checks them, for the text wizard, the window and the state
+load alike:
+
+* a value that is not one of the option's declared choices is replaced by the default;
+* a wrong type (null, a number, a string where a list is expected) is replaced by the default;
+* for a `multi` option unknown items are dropped; if only unknown items were saved the default is used, and a saved empty value means "nothing selected" and is kept;
+* a value for an option the step no longer declares is ignored;
+* each correction is reported once per load on stderr. The file is not rewritten on load: a corrected value reaches the file only for
+  a step that is applied, at the next save, so the same warnings repeat on each load until then.
+
+## Scripts are stored executable
+
+The scripts are run with `bash script`, so the execute bit is not needed to run them, but a clone should have them executable. The
+repository may live on a filesystem that ignores modes (CIFS, `core.fileMode=false`), so the mode is set in the git index with
+`git update-index --chmod=+x`. `tests/test_round2.py` reads only `git ls-files -s` (never the working-tree bit) and fails when a script
+is stored as 100644; it skips with a message when there is no git checkout. `[⚠️ UNVERIFIED]` That a fresh clone on the
+tablet's filesystem shows 100755 is confirmed only after the first push (VER4).

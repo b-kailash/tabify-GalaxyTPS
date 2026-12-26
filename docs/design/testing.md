@@ -58,3 +58,10 @@ contents identical to before. The window wizard was rendered and its screenshots
 Put a case in `tests/test_wizard.py` for any new contract rule. Test the shell with a container where possible: mount the repository
 read-only, copy it, and run the script with `TABPRO_*` variables set. Prefer asserting on the recorded state (marker files, package
 lists) rather than on log text.
+
+Added in the second bug-fix round: a git-index test that every script is stored executable; option-validation tests (tampered, stale,
+wrong-typed, empty, removed); fake-`dnf` tests for `remove-software` (clean, dependency block, protected block, mixed, everything
+dropped, re-plan blocked); a missing-elevator test; step-selection tests; a no-command dispatch test; `esc()` tests plus a static test
+that data-derived widget text is escaped; a GTK-free test of `DetectPool`; and a window smoke test in a subprocess with a temporary home
+that fails on any unallowlisted `Warning`, `Gtk-`, `Gdk-` or `Adwaita-` line (skipped without PyGObject or a display). CI
+(`.github/workflows/ci.yml`) runs the unit tests, ruff and shellcheck in a Fedora container. It targets GitHub only.

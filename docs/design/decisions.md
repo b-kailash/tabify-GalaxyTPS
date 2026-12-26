@@ -60,3 +60,17 @@ planning and union the results (the previous design), which can miss combination
 machines. The hardware fixes themselves keep their own DMI checks as a second guard.
 
 **19. Revert acts on markers, not on presence.** See the undo rule in [fix-and-step-contract.md](fix-and-step-contract.md).
+
+**20. Option values are validated where they are loaded.** One helper (`clean_values`) replaces anything that is not a declared
+choice. Validating inside every script was rejected because the next step would forget it.
+
+**21. Modernise, do not restructure.** Lint-clean code, f-strings, `AlertDialog`, a ruff and shellcheck configuration and a CI workflow
+are in. Splitting the program into a package is out: it would break the tests' loader, the docs generator and every path in the docs
+for no behaviour gain. It stays on the roadmap.
+
+**22. `--only` and `--skip` validate before filtering.** A typo is an error everywhere, and a hardware-only selection on another
+machine is a notice, not an error.
+
+**23. CI is GitHub only.** The repository's remote is GitHub.
+
+**24. The wizard is the default command.** It is the intended first-run path; `gui` and `menu` keep the older entry points.

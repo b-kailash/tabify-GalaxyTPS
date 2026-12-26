@@ -13,13 +13,15 @@ Chosen options reach the scripts as TABPRO_OPT_<NAME>; TABPRO_DRY_RUN=1 means pr
 """
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
 import textwrap
 import threading
 import time
+
+from dialogs import ask_dialog
+from textutil import esc
 
 PHASES = [("safety", "Safety"), ("system", "System"), ("hardware", "Hardware fixes"), ("speed", "Speed"),
           ("cleanup", "Cleanup"), ("apps", "Apps"), ("touch", "Touch and display")]
@@ -71,7 +73,8 @@ class Step:
         self.description = conf.get("description", "")
         self.phase = conf.get("phase", "apps")
         self.order = int(conf.get("order", "500"))
-        yes = lambda k, d="no": conf.get(k, d).lower() == "yes"
+        def yes(key, default="no"):
+            return conf.get(key, default).lower() == "yes"
         self.root, self.reboot, self.oneshot = yes("root", "yes"), yes("reboot"), yes("oneshot")
         self.recommended, self.minimal = yes("recommended"), yes("minimal")
         self.atomic_ok = conf.get("atomic", "yes").lower() != "no"      # works on rpm-ostree systems?
@@ -131,23 +134,79 @@ def state_path(core):
 def load_state(core):
     try:
         with open(state_path(core), encoding="utf-8") as fh:
-            return json.load(fh)
+            state = json.load(fh)
     except (OSError, ValueError):
         return {"steps": {}}
+    if not isinstance(state, dict) or not isinstance(state.get("steps"), dict):
+        return {"steps": {}}
+    return state
 
 
 def save_state(core, state):
+    """Write the progress file. Returns False when it could not be written; a failed chown after a
+    good write still counts as saved (the file is only owned by root then)."""
     path = state_path(core)
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(state, fh, indent=1)
-        if os.geteuid() == 0:
+    except OSError:
+        return False
+    if os.geteuid() == 0:
+        try:
             user = core.invoking_user()
             os.chown(os.path.dirname(path), user.pw_uid, user.pw_gid)
             os.chown(path, user.pw_uid, user.pw_gid)
-    except OSError:
-        pass
+        except OSError:
+            pass
+    return True
+
+
+def persist(core, state):
+    """save_state for the text wizard: warn when the progress could not be saved, never stop."""
+    ok = save_state(core, state)
+    if not ok:
+        print("  warning: could not save the wizard's progress (applied steps are still detected next time)", file=sys.stderr)
+    return ok
+
+
+def saved_options(state, step_id):
+    entry = state.get("steps", {}).get(step_id)
+    return entry.get("options") if isinstance(entry, dict) else None
+
+
+def clean_values(step, raw, warn=None):
+    """Option values for `step` from saved (untrusted) data: anything that is not a declared choice becomes the default.
+
+    The values reach root scripts as environment variables, and the progress file is writable by the user.
+    A multi value keeps its valid items (an unknown-only list becomes the default; an empty list is a valid
+    "nothing selected"); options the step no longer declares are ignored.
+    """
+    warn = warn or (lambda msg: print("  note: " + msg, file=sys.stderr))
+    values = step.defaults()
+    if raw is None:
+        return values
+    if not isinstance(raw, dict):
+        warn(f"saved options for '{step.id}' are not valid; using the defaults")
+        return values
+    for opt in step.options:
+        if opt.name not in raw:
+            continue
+        value, allowed = raw[opt.name], [v for v, _l in opt.choices]
+        if not isinstance(value, str):
+            warn(f"saved value of '{step.id}.{opt.name}' is not text; using the default")
+        elif opt.kind == "multi":
+            items = [v for v in value.split(",") if v]
+            kept = [v for v in items if v in allowed]
+            if len(kept) != len(items):
+                warn(f"ignored unknown choice(s) saved for '{step.id}.{opt.name}'")
+            if kept or not items:
+                values[opt.name] = ",".join(kept)
+        elif value in allowed:
+            values[opt.name] = value
+        else:
+            warn(f"saved value of '{step.id}.{opt.name}' is not a valid choice; using the default")
+    return values
 
 
 def run_step(core, step, values, action="apply", preview=False, elevator="sudo", on_output=None):
@@ -197,14 +256,14 @@ def ask(prompt, default=""):
         raw = input(prompt).strip()
     except (EOFError, KeyboardInterrupt):
         print()
-        raise SystemExit(130)
+        raise SystemExit(130) from None
     return raw or default
 
 
 def choose_options_cli(step, values):
     for opt in step.options:
         cur = values.get(opt.name, opt.default)
-        print("\n  %s" % opt.label)
+        print(f"\n  {opt.label}")
         if opt.kind == "multi":
             picked = {v for v in cur.split(",") if v}
             while True:
@@ -228,7 +287,7 @@ def choose_options_cli(step, values):
 
 def show_options(step, values):
     for opt in step.options:
-        print("    - %s: %s" % (opt.label, opt.describe(values.get(opt.name, opt.default))))
+        print(f"    - {opt.label}: {opt.describe(values.get(opt.name, opt.default))}")
 
 
 def cmd_wizard_cli(core, args, fixes, steps):
@@ -241,8 +300,8 @@ def cmd_wizard_cli(core, args, fixes, steps):
     info = system_summary(core)
     ok, hw = core.hardware_check()
     print("\n=== Galaxy TabPro S setup wizard ===")
-    print("  Machine : %s%s" % (hw, "" if ok else "   (NOT a TabPro S; the hardware fixes are left out)"))
-    print("  System  : %s   package manager: %s   session: %s" % (info["os"], info["pm"], info["session"]))
+    print("  Machine : {}{}".format(hw, "" if ok else "   (NOT a TabPro S; the hardware fixes are left out)"))
+    print("  System  : {}   package manager: {}   session: {}".format(info["os"], info["pm"], info["session"]))
     if info["id"] != "fedora":
         print("  note: this is not Fedora; package steps may not work")
     if info["atomic"]:
@@ -261,14 +320,12 @@ def cmd_wizard_cli(core, args, fixes, steps):
     current_phase = None
     for n, step in enumerate(steps, 1):
         if step.phase != current_phase:
-            if current_phase == HARDWARE_PHASE and needs_reboot and not args.dry_run:
-                if offer_reboot_cli(interactive):
-                    return 0
+            if current_phase == HARDWARE_PHASE and needs_reboot and not args.dry_run and offer_reboot_cli(interactive):
+                return 0
             current_phase = step.phase
-            print("\n" + "=" * 70 + "\n  %s\n" % PHASE_NAMES.get(step.phase, step.phase) + "=" * 70)
+            print("\n" + "=" * 70 + f"\n  {PHASE_NAMES.get(step.phase, step.phase)}\n" + "=" * 70)
         status = detect_step(core, step)
-        values = dict(step.defaults())
-        values.update(state.get("steps", {}).get(step.id, {}).get("options", {}))
+        values = clean_values(step, saved_options(state, step.id))
         tag = {"applied": "already applied", "not applied": "not applied", "n/a": "not applicable here", "error": "could not check"}[status]
         print("\n[%d/%d] %s   (%s)" % (n, total, step.title, tag))
         print(wrap(step.summary))
@@ -281,7 +338,7 @@ def cmd_wizard_cli(core, args, fixes, steps):
             action = "apply" if should_run(step, preset, status) else "skip"
             if action == "skip":
                 results[step.id] = ALREADY if status == "applied" else SKIPPED
-                print("  -> %s" % ("already applied" if status == "applied" else "not part of the %s preset" % preset))
+                print("  -> %s" % ("already applied" if status == "applied" else f"not part of the {preset} preset"))
                 continue
         default_key = "a" if (step.recommended and status != "applied") else "s"
         while action is None:
@@ -289,10 +346,10 @@ def cmd_wizard_cli(core, args, fixes, steps):
                 print("  Options:")
                 show_options(step, values)
             keys = "(a)pply  " + ("(c)hange options  " if step.options else "") + "(p)review  (d)etails  (s)kip  (q)uit"
-            raw = ask("  %s [%s]: " % (keys, default_key), default_key).lower()[:1]
+            raw = ask(f"  {keys} [{default_key}]: ", default_key).lower()[:1]
             if raw == "q":
                 print("Stopped. Run `tabify-GalaxyTPS wizard` again to continue; applied steps are detected.")
-                save_state(core, state)
+                persist(core, state)
                 return 0
             if raw == "d":
                 print("\n" + wrap(step.description or step.summary) + "\n")
@@ -308,7 +365,7 @@ def cmd_wizard_cli(core, args, fixes, steps):
         if action == "skip":
             results[step.id] = SKIPPED
             continue
-        print("  -- applying: %s --" % step.title)
+        print(f"  -- applying: {step.title} --")
         rc = run_step(core, step, values, "apply", preview=args.dry_run, elevator=elevator)
         results[step.id] = DONE if rc == 0 else FAILED
         if rc != 0:
@@ -317,7 +374,7 @@ def cmd_wizard_cli(core, args, fixes, steps):
             needs_reboot = needs_reboot or step.reboot
             needs_relogin = needs_relogin or step.id == "on-screen-keyboard"
             state.setdefault("steps", {})[step.id] = {"options": values, "time": time.strftime("%Y-%m-%d %H:%M"), "result": DONE}
-            save_state(core, state)
+            persist(core, state)
     print_report(results, steps, needs_reboot, needs_relogin, args.dry_run)
     if needs_reboot and interactive and not args.dry_run:
         offer_reboot_cli(interactive, final=True)
@@ -345,13 +402,14 @@ def print_report(results, steps, needs_reboot, needs_relogin, dry):
             print("  %-16s %s" % (r, step.title))
     failed = [s for s in steps if results.get(s.id) == FAILED]
     if failed:
-        print("\n  Failed: %s. Re-run `tabify-GalaxyTPS wizard --only ID` to retry one." % ", ".join(s.id for s in failed))
+        print("\n  Failed: {}. Re-run `tabify-GalaxyTPS wizard --only ID` to retry one.".format(", ".join(s.id for s in failed)))
     if not dry:
         if needs_reboot:
             print("\n  Reboot to finish: kernel, boot options or firmware changed.")
         if needs_relogin:
             print("  Log out and back in so GNOME Shell loads the on-screen keyboard.")
         print("  Undo anything: `tabify-GalaxyTPS wizard --revert ID`   Read more: `tabify-GalaxyTPS help wizard`")
+        print("  Other tools: `tabify-GalaxyTPS gui` (hardware-fix window), `menu` (text menu), `list` (status of each fix)")
 
 
 def cmd_wizard_list(core, steps):
@@ -359,7 +417,7 @@ def cmd_wizard_list(core, steps):
     for step in steps:
         if step.phase != phase:
             phase = step.phase
-            print("\n%s" % PHASE_NAMES.get(phase, phase).upper())
+            print(f"\n{PHASE_NAMES.get(phase, phase).upper()}")
         flags = "recommended" if step.recommended else "optional"
         print("  %-20s %s  [%s%s]" % (step.id, step.title, flags, ", reboot" if step.reboot else ""))
         print("  %-20s %s" % ("", step.summary))
@@ -372,34 +430,59 @@ def cmd_wizard_revert(core, args, steps):
     by_id = {s.id: s for s in steps}
     bad = [i for i in args.revert if i not in by_id]
     if bad:
-        sys.exit("unknown step(s): %s\nknown: %s" % (", ".join(bad), ", ".join(by_id)))
+        print("unknown step(s): {}\nknown: {}".format(", ".join(bad), ", ".join(by_id)), file=sys.stderr)
+        raise SystemExit(2)
     if not core.confirm_cli(args):
         print("Cancelled; nothing was changed.")
         return 1
     worst = 0
     for sid in args.revert:
         step = by_id[sid]
-        print("== revert %s: %s" % (sid, step.title))
+        print(f"== revert {sid}: {step.title}")
         rc = run_step(core, step, step.defaults(), "revert", preview=args.dry_run)
         worst = worst or rc
     return worst
 
 
+def split_ids(value):
+    """--only / --skip values: comma-separated and/or repeated, duplicates dropped, order kept."""
+    out = []
+    for chunk in ([value] if isinstance(value, str) else (value or [])):
+        for item in chunk.split(","):
+            item = item.strip()
+            if item and item not in out:
+                out.append(item)
+    return out
+
+
 def cmd_wizard(core, args, fixes):
-    steps = load_steps(core, fixes)
-    if args.only:
-        wanted = set(args.only.split(","))
-        steps = [s for s in steps if s.id in wanted]
-    if args.skip:
-        steps = [s for s in steps if s.id not in set(args.skip.split(","))]
+    every_step = load_steps(core, fixes)
+    known = [s.id for s in every_step]
+    only, skip = split_ids(args.only), split_ids(args.skip)
+    unknown = [i for i in only + skip if i not in known]
+    if unknown:                                  # checked before anything is filtered out
+        print("unknown step(s): {}\nknown: {}".format(", ".join(unknown), ", ".join(known)), file=sys.stderr)
+        raise SystemExit(2)
+    steps = every_step
+    if only:
+        steps = [s for s in steps if s.id in only]
+    if skip:
+        steps = [s for s in steps if s.id not in skip]
     if args.list:
         return cmd_wizard_list(core, steps)
     if args.revert:
-        return cmd_wizard_revert(core, args, load_steps(core, fixes))
+        return cmd_wizard_revert(core, args, every_step)
     # The wizard is useful on any Fedora machine; only the hardware phase needs a TabPro S.
-    if not core.hardware_check()[0] and not args.force:
+    left_out = []
+    if not args.force and not core.hardware_check()[0]:
+        left_out = [s for s in steps if s.phase == HARDWARE_PHASE]
         steps = [s for s in steps if s.phase != HARDWARE_PHASE]
+        if left_out:
+            print("Not a Galaxy TabPro S: leaving out the hardware step(s) {} (use --force to include them).".format(", ".join(s.id for s in left_out)), file=sys.stderr)
     if not steps:
+        if left_out:
+            print("Nothing to do on this machine.")
+            return 0
         sys.exit("no steps selected")
     graphical = bool(os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY"))
     if not args.cli and graphical and not args.preset and not args.yes:
@@ -417,7 +500,7 @@ def cmd_wizard_gui(core, args, fixes, steps):
         gi.require_version("Adw", "1")
         from gi.repository import Adw, Gdk, GLib, Graphene, Gtk
     except (ImportError, ValueError) as exc:
-        print("GUI not available (%s). Using the text wizard." % exc, file=sys.stderr)
+        print(f"GUI not available ({exc}). Using the text wizard.", file=sys.stderr)
         return cmd_wizard_cli(core, args, fixes, steps)
 
     info = system_summary(core)
@@ -433,7 +516,7 @@ def cmd_wizard_gui(core, args, fixes, steps):
             super().__init__(application=app, title="Galaxy TabPro S setup")
             self.set_default_size(760, 940)
             self.index = -1                      # -1 = intro, len(steps) = finish
-            self.values = {s.id: {**s.defaults(), **state.get("steps", {}).get(s.id, {}).get("options", {})} for s in steps}
+            self.values = {s.id: clean_values(s, saved_options(state, s.id)) for s in steps}
             self.results, self.status, self.widgets = {}, {}, {}
             self.preset = "recommended"
             self.selected = {}
@@ -500,9 +583,9 @@ def cmd_wizard_gui(core, args, fixes, steps):
                                                  "fixes for hardware that does not work out of the box, speed-ups, optional cleanup, "
                                                  "apps, and touch settings. Every step explains itself, offers options, can be previewed "
                                                  "and can be skipped.")
-            row = Adw.ActionRow(title="This machine", subtitle="%s%s" % (hw_desc, "" if hw_ok else "   (not a TabPro S: the hardware fixes are left out)"))
+            row = Adw.ActionRow(title="This machine", subtitle=esc("{}{}".format(hw_desc, "" if hw_ok else "   (not a TabPro S: the hardware fixes are left out)")))
             g.add(row)
-            g.add(Adw.ActionRow(title="System", subtitle="%s    package manager: %s    session: %s" % (info["os"], info["pm"], info["session"])))
+            g.add(Adw.ActionRow(title="System", subtitle=esc("{}    package manager: {}    session: {}".format(info["os"], info["pm"], info["session"]))))
             p.add(g)
             if info["atomic"]:
                 g.add(Adw.ActionRow(title="Image-based Fedora detected", subtitle="Steps that need packages, a kernel module or a writable /usr are skipped here; settings-only steps still work."))
@@ -513,7 +596,7 @@ def cmd_wizard_gui(core, args, fixes, steps):
             combo.connect("notify::selected", lambda c, _p: setattr(self, "preset", ("recommended", "minimal", "custom")[c.get_selected()]))
             pg.add(combo)
             p.add(pg)
-            wg = Adw.PreferencesGroup(title=core.WARNING_TITLE, description=core.WARNING_BODY)
+            wg = Adw.PreferencesGroup(title=esc(core.WARNING_TITLE), description=esc(core.WARNING_BODY))
             p.add(wg)
             self.btn_skip.set_visible(False)
             self.btn_prev.set_visible(False)
@@ -526,9 +609,9 @@ def cmd_wizard_gui(core, args, fixes, steps):
             status = detect_step(core, step)
             self.status[step.id] = status
             p = self.page()
-            g = Adw.PreferencesGroup(title=step.title, description=step.summary)
+            g = Adw.PreferencesGroup(title=esc(step.title), description=esc(step.summary))
             note = STATUS_NOTE[status] + ("  (reboot needed afterwards)" if step.reboot else "")
-            self.status_row = Adw.ActionRow(title="Status", subtitle=note)
+            self.status_row = Adw.ActionRow(title="Status", subtitle=esc(note))
             g.add(self.status_row)
             more = Adw.ExpanderRow(title="What this does")
             lbl = Gtk.Label(label=step.description or step.summary, wrap=True, xalign=0, margin_top=8, margin_bottom=10,
@@ -542,10 +625,10 @@ def cmd_wizard_gui(core, args, fixes, steps):
                 for opt in step.options:
                     cur = self.values[step.id].get(opt.name, opt.default)
                     if opt.kind == "multi":
-                        ex = Adw.ExpanderRow(title=opt.label, subtitle=opt.describe(cur), expanded=True)
+                        ex = Adw.ExpanderRow(title=esc(opt.label), subtitle=esc(opt.describe(cur)), expanded=True)
                         sw_map = {}
                         for val, label in opt.choices:
-                            sw = Adw.SwitchRow(title=label)
+                            sw = Adw.SwitchRow(title=esc(label))
                             sw.set_active(val in cur.split(","))
                             sw.connect("notify::active", lambda _s, _p, st=step, o=opt, m=sw_map, e=ex: self.multi_changed(st, o, m, e))
                             ex.add_row(sw)
@@ -553,7 +636,7 @@ def cmd_wizard_gui(core, args, fixes, steps):
                         og.add(ex)
                         self.widgets[step.id][opt.name] = sw_map
                     else:
-                        combo = Adw.ComboRow(title=opt.label)
+                        combo = Adw.ComboRow(title=esc(opt.label))
                         combo.set_model(Gtk.StringList.new([label for _v, label in opt.choices]))
                         vals = [v for v, _l in opt.choices]
                         combo.set_selected(vals.index(cur) if cur in vals else 0)
@@ -589,7 +672,7 @@ def cmd_wizard_gui(core, args, fixes, steps):
         def multi_changed(self, step, opt, sw_map, expander):
             picked = [v for v, sw in sw_map.items() if sw.get_active()]
             self.values[step.id][opt.name] = ",".join(picked)
-            expander.set_subtitle(opt.describe(",".join(picked)))
+            expander.set_subtitle(esc(opt.describe(",".join(picked))))
 
         def show_finish(self):
             self.where.set_text("All done")
@@ -598,7 +681,7 @@ def cmd_wizard_gui(core, args, fixes, steps):
             g = Adw.PreferencesGroup(title="Summary", description="What happened in this session.")
             for s in steps:
                 r = self.results.get(s.id) or ("not applicable" if self.status.get(s.id) == "n/a" else "not visited")
-                g.add(Adw.ActionRow(title=s.title, subtitle=r))
+                g.add(Adw.ActionRow(title=esc(s.title), subtitle=esc(r)))
             p.add(g)
             tips = []
             if self.needs_reboot:
@@ -606,7 +689,8 @@ def cmd_wizard_gui(core, args, fixes, steps):
             if self.needs_relogin:
                 tips.append("Log out and back in so GNOME Shell loads the on-screen keyboard.")
             tips.append("Undo a step from a terminal with: tabify-GalaxyTPS wizard --revert STEP-ID")
-            p.add(Adw.PreferencesGroup(title="Next", description="\n".join(tips)))
+            tips.append("Other tools: tabify-GalaxyTPS gui (hardware-fix window), menu (text menu), list (status of each fix)")
+            p.add(Adw.PreferencesGroup(title="Next", description=esc("\n".join(tips))))
             self.btn_skip.set_visible(False)
             self.btn_prev.set_visible(False)
             self.btn_go.set_label("Reboot now" if self.needs_reboot else "Close")
@@ -664,16 +748,11 @@ def cmd_wizard_gui(core, args, fixes, steps):
             """Closing while a root step runs would leave a package transaction running unattended."""
             if not self.busy or getattr(self, "close_confirmed", False):
                 return False
-            dlg = Adw.MessageDialog(transient_for=self, heading="A step is still running",
-                                    body="Closing now leaves the running change unattended. It will carry on in the background "
-                                         "and you will not see whether it finishes. Wait for it unless you must stop.")
-            dlg.add_response("wait", "Keep waiting")
-            dlg.add_response("close", "Close anyway")
-            dlg.set_response_appearance("close", Adw.ResponseAppearance.DESTRUCTIVE)
-            dlg.set_default_response("wait")
-            dlg.set_close_response("wait")
-            dlg.connect("response", lambda _d, r: (setattr(self, "close_confirmed", True), self.close()) if r == "close" else None)
-            dlg.present()
+            ask_dialog(Adw, self, "A step is still running",
+                       "Closing now leaves the running change unattended. It will carry on in the background "
+                       "and you will not see whether it finishes. Wait for it unless you must stop.",
+                       [("wait", "Keep waiting"), ("close", "Close anyway")], "wait", destructive="close",
+                       on_response=lambda r: (setattr(self, "close_confirmed", True), self.close()) if r == "close" else None)
             return True
 
         def start(self, preview):
@@ -689,12 +768,12 @@ def cmd_wizard_gui(core, args, fixes, steps):
         def worker(self, step, values, preview):
             rc, new_status = 1, None
             try:
-                self.append("-- %s: %s --\n" % ("preview" if preview else "applying", step.title))
+                self.append("-- {}: {} --\n".format("preview" if preview else "applying", step.title))
                 rc = run_step(core, step, values, "apply", preview=preview, elevator="pkexec", on_output=self.append)
                 if rc == 0 and not preview:
                     new_status = detect_step(core, step)          # off the UI thread; refreshes the status row
             except Exception as exc:                              # never leave the window stuck in "busy"
-                self.append("!! unexpected error: %s\n" % exc)
+                self.append(f"!! unexpected error: {exc}\n")
                 rc = 1
 
             def done():
@@ -707,14 +786,12 @@ def cmd_wizard_gui(core, args, fixes, steps):
                             self.needs_reboot = self.needs_reboot or step.reboot
                             self.needs_relogin = self.needs_relogin or step.id == "on-screen-keyboard"
                             state.setdefault("steps", {})[step.id] = {"options": values, "time": time.strftime("%Y-%m-%d %H:%M"), "result": DONE}
-                            try:
-                                save_state(core, state)
-                            except OSError as exc:
-                                self.append("-- note: could not save wizard progress (%s) --\n" % exc)
+                            if not save_state(core, state):
+                                self.toasts.add_toast(Adw.Toast(title="Could not save the wizard's progress"))
                             if new_status:
                                 self.status[step.id] = new_status
                                 if self.status_row is not None:
-                                    self.status_row.set_subtitle(STATUS_NOTE[new_status])
+                                    self.status_row.set_subtitle(esc(STATUS_NOTE[new_status]))
                             self.append("-- finished OK --\n")
                         else:
                             self.append("!! failed (exit code %d). You can fix the problem and apply again, or skip. --\n" % rc)
@@ -745,7 +822,7 @@ def cmd_wizard_gui(core, args, fixes, steps):
                 if idx is None:
                     continue
                 seq.append(lambda i=idx: self.goto(i))
-                seq.append(lambda s=sid: self.snap(self, os.path.join(outdir, "wizard-%s.png" % s)))
+                seq.append(lambda s=sid: self.snap(self, os.path.join(outdir, f"wizard-{s}.png")))
             seq.append(lambda: self.get_application().quit())
             delay = int(os.environ.get("TABPRO_SHOT_DELAY_MS", "2500"))
 

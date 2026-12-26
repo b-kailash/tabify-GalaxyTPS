@@ -51,3 +51,11 @@ install, image-based Fedora, and the non-LTE model.
   scripts, so run the preview on the new release before announcing support.
 * When GNOME changes its shell JavaScript API again, the keyboard patch will need a new rule or may become unnecessary.
 * Re-run the screenshot commands after any visual change.
+
+* Measured on the tablet: one `dnf5 remove --assumeno` plan takes about 0.75 s, and the whole wizard preview about 13 s. Planning once
+  therefore saves little time; its value is that the undo record matches what is removed.
+* Running the app again after setup shows the wizard again (applied steps are detected). `tabify-GalaxyTPS gui` goes straight to the
+  fix window.
+
+Roadmap addition: split the program into a package (`tabify/`) with `pyproject.toml` packaging and an entry point. Deferred because it
+changes every import path and gives no behaviour gain today.

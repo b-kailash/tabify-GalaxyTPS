@@ -1,0 +1,5 @@
+# Step and fix scripts are bash and source lib/common.sh.
+shell=bash
+external-sources=true
+source-path=SCRIPTDIR
+disable=SC1091
