@@ -1,7 +1,7 @@
 # tabify-GalaxyTPS — Linux setup and fixes for the Samsung Galaxy TabPro S
 
 A small tool that lets you **pick the fixes you want** for a Samsung Galaxy TabPro S (SM-W700 / SM-W707 LTE)
-running Linux, and applies them for you — from a **touch-friendly window**, an **interactive text menu**,
+running Linux, and applies them for you — from a **light, touch-friendly window**, an **interactive text menu**,
 or the **command line**. Every fix can be undone. A **[setup wizard](docs/WIZARD.md)** also walks a fresh Fedora
 install through everything else that makes the tablet pleasant to use.
 
@@ -46,9 +46,9 @@ can be **previewed** without changing anything, can be **skipped**, and can be *
 
 <table>
   <tr>
-    <td align="center"><img src="docs/screenshots/wizard-intro.png" width="230" alt="Wizard welcome page with the machine, system and a preset choice"><br><sub>Welcome: it shows your system and asks you to accept the risk</sub></td>
-    <td align="center"><img src="docs/screenshots/wizard-repos.png" width="230" alt="A wizard step with options and Back, Skip, Preview and Apply buttons"><br><sub>Each step has options, Preview, Skip and Apply</sub></td>
-    <td align="center"><img src="docs/screenshots/wizard-remove-software.png" width="230" alt="The remove-software step with a switch for every group"><br><sub>Removals are chosen group by group</sub></td>
+    <td align="center"><img src="docs/screenshots/window-step.png" width="330" alt="A step card with its options, the step list on the right and a Next button"><br><sub>One card per step; the list on the right jumps to any step</sub></td>
+    <td align="center"><img src="docs/screenshots/window-hardware.png" width="330" alt="A hardware fix as an ordinary step with Skip, Preview and Apply"><br><sub>Hardware fixes are ordinary steps: Skip, Preview, Apply</sub></td>
+    <td align="center"><img src="docs/screenshots/window-options.png" width="330" alt="The remove-software step with a switch for every group"><br><sub>Removals are chosen group by group</sub></td>
   </tr>
 </table>
 
@@ -80,38 +80,38 @@ troubleshooting: **[docs/fixes/](docs/fixes/README.md)**. The same pages are bui
 
 * **Terminal:** `./tabify-GalaxyTPS help` lists them; `./tabify-GalaxyTPS help audio-speakers` shows one like a manual page (in a pager, with bold
   headings; `--plain` for scripts).
-* **Window:** each fix has a **Details** button that opens its page, with a link to it on GitHub.
+* **Window:** every step card has a **Manual page** button that opens its page, with a link to it on GitHub.
 * **Text menu:** `d 1` shows the manual page for fix 1.
 
 ## Screenshots
 
-Captured on a Galaxy TabPro S LTE (Fedora 45, GNOME 51, dark theme).
+Rendered by the tool itself on a development machine (GNOME, libadwaita 1.10, dark theme), with detection stubbed so the cards show
+a mix of applied and not-applied steps. The window follows the system light or dark setting; on a narrow window the step list
+collapses behind a header button.
 
 <table>
   <tr>
-    <td align="center"><img src="docs/screenshots/main.png" width="260" alt="Main window listing the three fixes, all applied"><br><sub>Every fix has a switch showing its state</sub></td>
-    <td align="center"><img src="docs/screenshots/pending.png" width="260" alt="Main window with one fix switched off and the button reading Apply 1 change"><br><sub>Flip a switch, then tap <b>Apply 1 change</b></sub></td>
-    <td align="center"><img src="docs/screenshots/warning.png" width="170" alt="Use at your own risk confirmation dialog"><br><sub>You must accept the risk warning first</sub></td>
+    <td align="center"><img src="docs/screenshots/window-all-set.png" width="330" alt="The All set page shown to a returning user, with the step list"><br><sub>A returning user lands on All set and resumes where they stopped</sub></td>
+    <td align="center"><img src="docs/screenshots/window-finish.png" width="330" alt="The finish page"><br><sub>The finish page lists what happened and offers a reboot when needed</sub></td>
   </tr>
 </table>
 
 <details>
-<summary>Fix documentation (the <b>Details</b> button next to each fix)</summary>
+<summary>Manual page (the <b>Manual page</b> button on every step card)</summary>
 
-<img src="docs/screenshots/details.png" width="420" alt="Documentation page for a fix, opened from the Details button">
+<img src="docs/screenshots/window-manual.png" width="520" alt="Documentation page for a hardware fix, opened from a step card">
 
 </details>
 
 <details>
-<summary>Known limitations dialog (the <b>ⓘ</b> button)</summary>
+<summary>Known limitations (menu in the header bar)</summary>
 
-<img src="docs/screenshots/limitations.png" width="420" alt="Known limitations dialog">
+<img src="docs/screenshots/window-limitations.png" width="520" alt="Known limitations page">
 
 </details>
 
-Regenerate them with `./tabify-GalaxyTPS gui --screenshot-dir docs/screenshots` and
-`./tabify-GalaxyTPS wizard --screenshot-dir docs/screenshots` (run them inside a desktop session; they render the windows
-themselves and quit).
+Regenerate them with `./tabify-GalaxyTPS wizard --screenshot-dir docs/screenshots` (run it inside a desktop session; it renders the
+window itself and quits). Add `--force` to include the hardware steps on a machine that is not a TabPro S.
 
 ## Use
 
@@ -119,15 +119,16 @@ themselves and quit).
 git clone https://github.com/b-kailash/tabify-GalaxyTPS
 cd tabify-GalaxyTPS
 ./tabify-GalaxyTPS            # the setup wizard (same as: wizard); the window on a desktop, text otherwise
-./tabify-GalaxyTPS gui        # just the hardware-fix window
+./tabify-GalaxyTPS gui        # the same window, opened on the first hardware step
 ./tabify-GalaxyTPS menu       # just the hardware-fix text menu
 ```
 
 Requirements: Python 3. The GUI needs GTK 4 and libadwaita (`python3-gobject`; present on Fedora Workstation).
 Fixes install what they need (`dkms`, `kernel-devel`, `gcc`, `iio-sensor-proxy`) with `dnf5` if it is missing.
 
-**GUI** — a switch per fix (on = applied). Flip the ones you want, tap **Apply changes**. Root steps ask for your
-password through the standard system prompt (usable with the on-screen keyboard).
+**Window** — one card per step (hardware fixes are steps like the others) and a step list on the right. Press **Skip**,
+**Preview** or **Apply**; an applied step offers **Revert**. Root steps ask for your password through the standard system
+prompt (usable with the on-screen keyboard).
 
 **Text menu** — `./tabify-GalaxyTPS menu`: type numbers to select, `a` to apply, `r` to revert, `d 1` to read the manual page for fix 1.
 

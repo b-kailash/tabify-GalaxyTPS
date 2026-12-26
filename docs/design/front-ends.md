@@ -4,8 +4,7 @@ All front ends sit on the same core: `load_fixes()`, `detect()`, `run_fix()`. No
 
 | Front end | Command | Best for |
 |---|---|---|
-| Window (fixes) | `tabify-GalaxyTPS gui` | choosing hardware fixes with switches |
-| Window (wizard) | `tabify-GalaxyTPS wizard` (default, also with no command) | guided setup on the tablet itself |
+| Window | `tabify-GalaxyTPS` (default), `wizard`, `gui` | guided setup on the tablet itself; `gui` opens the same window on the first hardware step |
 | Text menu | `tabify-GalaxyTPS menu` | a terminal or SSH session |
 | Text wizard | `tabify-GalaxyTPS wizard --cli` | guided setup without a desktop |
 | Command line | `list`, `apply`, `revert`, `info`, `help` | scripts and automation |
@@ -22,8 +21,11 @@ block always re-enables the buttons. Closing the window during a root step asks 
 persistent end mark and moves it, rather than creating a mark per output line, so a long `dnf` log stays cheap. After a successful
 apply the status row is re-detected, so it shows "Already applied" without leaving the page.
 
-Switches in the fix window show the *state* (on = applied). Flipping a switch queues a change; the button then reads "Apply N changes".
-This model was chosen after the first version, which used buttons per fix, confused people about what was pending.
+There is one window (`ui_window.py`): a welcome page on first run, one card per step (hardware fixes are ordinary steps), a step list on
+the right (hidden on the welcome page, collapsed behind a header button on narrow windows), an All set page for returning users and a
+finish page. The earlier switch-style fix window and its pending-changes summary were retired on purpose; the command line (`apply`,
+`revert`, `list`) covers scripted use. See [ui-redesign.md](ui-redesign.md). Pure logic (row states, resume point) is in `step_model.py` and
+tested without a display.
 
 ## Text menu and wizard
 
@@ -39,7 +41,7 @@ dependency-free; a test checks that every fix has a page and the wizard page nam
 
 ## Screenshots
 
-`gui --screenshot-dir` and `wizard --screenshot-dir` build the windows, walk through a fixed sequence of pages and render each to a PNG
+`wizard --screenshot-dir` (and `gui --screenshot-dir`) build the window, walk through a fixed sequence of pages and render each to a PNG
 with `Gtk.Snapshot`, then quit. This avoids a screen-capture tool and works on Wayland. Rendering races a freshly shown page, so each
 page is retried a few times; even so, an occasional page is missed and the run must be repeated (observed once in four runs). The
 screenshots in the README were produced on the tablet this way.

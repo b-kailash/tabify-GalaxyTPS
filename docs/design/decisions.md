@@ -74,3 +74,10 @@ machine is a notice, not an error.
 **23. CI is GitHub only.** The repository's remote is GitHub.
 
 **24. The wizard is the default command.** It is the intended first-run path; `gui` and `menu` keep the older entry points.
+
+**25. One window; hardware fixes are steps; light and airy.** The dense wizard window and the switch-style fix window are replaced by one
+window (`ui_window.py`): a card per step, a step list on the right, large rows, system light or dark with a blue-teal accent, no blur
+(GTK 4 cannot blur the desktop behind a window). *Why:* two windows to keep in step, small text and long pages on a touch screen.
+*Given up:* the fix window's pending-changes summary; one fix is undone by opening its step and pressing Revert, and `apply`, `revert`
+and `list` cover scripts. `gui` opens the same window on the first hardware step. The look is the owner's call and may need spacing
+and colour rounds. Details: [ui-redesign.md](ui-redesign.md).

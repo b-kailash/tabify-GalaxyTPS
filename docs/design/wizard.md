@@ -90,10 +90,13 @@ otherwise Skip. After the hardware phase it offers to reboot. At the end it prin
 
 ## Window flow
 
-A welcome page (machine, system, preset, the risk warning), one page per step, and a summary page. A step page holds the title and
-summary, a status row, a "What this does" expander with the full description, the options, an output view, and four large buttons:
-**Back, Skip, Preview, Apply** (Apply becomes **Next** after a successful run and **Apply again** after a failure or when already
-applied). Large rows and 52 px buttons keep it usable by touch at the tablet's 1.5 scale. Steps that are not applicable show only Next.
+A welcome page on first run (machine, system, preset, the not-a-TabPro notice), one card per step, a step list on the right, an All set
+page for returning users, and a finish page. A card holds the title and summary, a status row, the options, a "More about this step"
+expander (description, output log, Manual page button) and the buttons at the bottom: **Skip, Preview, Apply** for a step not yet applied;
+**Next, Revert, Run again** for an applied one; **Check again** when the state could not be read; only **Next** for a step that is not
+applicable. The buttons follow detection only. Revert asks first, runs with the default options and clears the saved entry. The saved
+progress file is the only thing that decides first run versus returning, so a machine with steps applied outside the wizard still sees
+the welcome page once. `TABPRO_WIZARD_STATE` points the window at another progress file (tests); it is ignored when running as root.
 
 ## Version-agnostic design
 
@@ -198,4 +201,4 @@ selection made only of hardware steps runs nothing and exits 0.
 
 Running `tabify-GalaxyTPS` with no command starts the wizard (the window on a desktop, the text wizard otherwise). Options given
 without a command, for example `--dry-run`, are treated as options of `wizard`. With neither a display nor a terminal there is nobody to
-ask (unless `--cli`, `--dry-run`, `--yes`, `--preset`, `--list` or `--revert` is given, which is an explicit request), so it prints the usage text to stderr and exits 2. The fix window and the text menu remain available as `gui` and `menu`.
+ask (unless `--cli`, `--dry-run`, `--yes`, `--preset`, `--list` or `--revert` is given, which is an explicit request), so it prints the usage text to stderr and exits 2. `gui` opens the same window on the first hardware step; the text menu stays available as `menu`.

@@ -17,11 +17,8 @@ import shutil
 import subprocess
 import sys
 import textwrap
-import threading
 import time
 
-from dialogs import ask_dialog
-from textutil import esc
 
 PHASES = [("safety", "Safety"), ("system", "System"), ("hardware", "Hardware fixes"), ("speed", "Speed"),
           ("cleanup", "Cleanup"), ("apps", "Apps"), ("touch", "Touch and display")]
@@ -127,8 +124,18 @@ def system_summary(core):
             "desktop": os.environ.get("XDG_CURRENT_DESKTOP", "unknown")}
 
 
+STATE_OVERRIDE = "TABPRO_WIZARD_STATE"
+
+
+def state_override():
+    """A state file chosen by the environment (tests). Never honoured as root: save_state would then create and
+    chown directories wherever the variable points."""
+    path = os.environ.get(STATE_OVERRIDE)
+    return path if path and os.geteuid() != 0 else None
+
+
 def state_path(core):
-    return os.path.join(core.invoking_user().pw_dir, ".local", "state", "tabify-GalaxyTPS", "wizard.json")
+    return state_override() or os.path.join(core.invoking_user().pw_dir, ".local", "state", "tabify-GalaxyTPS", "wizard.json")
 
 
 def load_state(core):
@@ -146,13 +153,15 @@ def save_state(core, state):
     """Write the progress file. Returns False when it could not be written; a failed chown after a
     good write still counts as saved (the file is only owned by root then)."""
     path = state_path(core)
+    overridden = state_override() is not None
     try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if not overridden:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(state, fh, indent=1)
     except OSError:
         return False
-    if os.geteuid() == 0:
+    if os.geteuid() == 0 and not overridden:
         try:
             user = core.invoking_user()
             os.chown(os.path.dirname(path), user.pw_uid, user.pw_gid)
@@ -409,7 +418,7 @@ def print_report(results, steps, needs_reboot, needs_relogin, dry):
         if needs_relogin:
             print("  Log out and back in so GNOME Shell loads the on-screen keyboard.")
         print("  Undo anything: `tabify-GalaxyTPS wizard --revert ID`   Read more: `tabify-GalaxyTPS help wizard`")
-        print("  Other tools: `tabify-GalaxyTPS gui` (hardware-fix window), `menu` (text menu), `list` (status of each fix)")
+        print("  Other tools: `tabify-GalaxyTPS gui` (the setup window on the first hardware step), `menu` (text menu), `list` (status of each fix)")
 
 
 def cmd_wizard_list(core, steps):
@@ -488,6 +497,7 @@ def cmd_wizard(core, args, fixes):
             print("Nothing to do on this machine.")
             return 0
         sys.exit("no steps selected")
+    args.left_out = [s.id for s in left_out]
     graphical = bool(os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY"))
     if not args.cli and graphical and not args.preset and not args.yes:
         return cmd_wizard_gui(core, args, fixes, steps)
@@ -495,371 +505,12 @@ def cmd_wizard(core, args, fixes):
 
 
 # ----------------------------------------------------------------------------
-# GUI wizard (GTK4 + libadwaita), touch friendly
+# GUI wizard: one window (ui_window.py), shared by `wizard`, `gui` and the no-command default
 # ----------------------------------------------------------------------------
 def cmd_wizard_gui(core, args, fixes, steps):
+    import ui_window
     try:
-        import gi
-        gi.require_version("Gtk", "4.0")
-        gi.require_version("Adw", "1")
-        from gi.repository import Adw, Gdk, GLib, Graphene, Gtk
-    except (ImportError, ValueError) as exc:
+        return ui_window.run(core, args, fixes, steps, load_state(core), start=getattr(args, "start", None))
+    except ui_window.GuiUnavailable as exc:
         print(f"GUI not available ({exc}). Using the text wizard.", file=sys.stderr)
         return cmd_wizard_cli(core, args, fixes, steps)
-
-    info = system_summary(core)
-    hw_ok, hw_desc = core.hardware_check()
-    state = load_state(core)
-    CSS = b"""
-    button.big { min-height: 52px; min-width: 110px; font-weight: bold; }
-    textview.log { font-family: monospace; font-size: 10pt; }
-    """
-
-    class Win(Adw.ApplicationWindow):
-        def __init__(self, app):
-            super().__init__(application=app, title="Galaxy TabPro S setup")
-            self.set_default_size(760, 940)
-            self.index = -1                      # -1 = intro, len(steps) = finish
-            self.values = {s.id: clean_values(s, saved_options(state, s.id)) for s in steps}
-            self.results, self.status, self.widgets = {}, {}, {}
-            self.preset = "recommended"
-            self.selected = {}
-            self.busy, self.needs_reboot, self.needs_relogin = False, False, False
-            self.status_row = None
-            self.connect("close-request", self.on_close_request)
-
-            tv = Adw.ToolbarView()
-            tv.add_top_bar(Adw.HeaderBar())
-            outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-            self.progress = Gtk.ProgressBar(margin_start=18, margin_end=18, margin_top=6)
-            self.where = Gtk.Label(xalign=0, margin_start=18, margin_end=18, margin_bottom=6)
-            self.where.add_css_class("dim-label")
-            outer.append(self.progress)
-            outer.append(self.where)
-            self.scroller = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
-            outer.append(self.scroller)
-            bar = Gtk.Box(spacing=12, margin_start=18, margin_end=18, margin_top=10, margin_bottom=14, halign=Gtk.Align.CENTER)
-            self.btn_back = self.mkbtn("Back", self.on_back)
-            self.btn_skip = self.mkbtn("Skip", self.on_skip)
-            self.btn_prev = self.mkbtn("Preview", self.on_preview)
-            self.btn_go = self.mkbtn("Apply", self.on_go, suggested=True)
-            for b in (self.btn_back, self.btn_skip, self.btn_prev, self.btn_go):
-                bar.append(b)
-            outer.append(bar)
-            tv.set_content(outer)
-            self.toasts = Adw.ToastOverlay()
-            self.toasts.set_child(tv)
-            self.set_content(self.toasts)
-            self.show_page()
-
-        @staticmethod
-        def mkbtn(label, cb, suggested=False):
-            b = Gtk.Button(label=label)
-            b.add_css_class("big")
-            b.add_css_class("pill")
-            if suggested:
-                b.add_css_class("suggested-action")
-            b.connect("clicked", lambda _b: cb())
-            return b
-
-        # ---- pages -----------------------------------------------------
-        def page(self):
-            p = Adw.PreferencesPage()
-            self.scroller.set_child(p)
-            return p
-
-        def show_page(self):
-            n = len(steps)
-            self.progress.set_fraction(max(0, self.index) / n if n else 1)
-            self.btn_back.set_sensitive(self.index > 0 and not self.busy)
-            if self.index < 0:
-                self.show_intro()
-            elif self.index >= n:
-                self.show_finish()
-            else:
-                self.show_step(steps[self.index])
-
-        def show_intro(self):
-            self.where.set_text("Welcome")
-            p = self.page()
-            g = Adw.PreferencesGroup(title="Set up your Galaxy TabPro S",
-                                     description="This wizard takes a fresh Fedora install through the steps that make the tablet usable: "
-                                                 "fixes for hardware that does not work out of the box, speed-ups, optional cleanup, "
-                                                 "apps, and touch settings. Every step explains itself, offers options, can be previewed "
-                                                 "and can be skipped.")
-            row = Adw.ActionRow(title="This machine", subtitle=esc("{}{}".format(hw_desc, "" if hw_ok else "   (not a TabPro S: the hardware fixes are left out)")))
-            g.add(row)
-            g.add(Adw.ActionRow(title="System", subtitle=esc("{}    package manager: {}    session: {}".format(info["os"], info["pm"], info["session"]))))
-            p.add(g)
-            if info["atomic"]:
-                g.add(Adw.ActionRow(title="Image-based Fedora detected", subtitle="Steps that need packages, a kernel module or a writable /usr are skipped here; settings-only steps still work."))
-            pg = Adw.PreferencesGroup(title="Which steps should be suggested?",
-                                      description="The suggested steps are highlighted. You always decide: every step can be applied or skipped.")
-            combo = Adw.ComboRow(title="Preset")
-            combo.set_model(Gtk.StringList.new(["Recommended", "Minimal (fixes only)", "Nothing selected (I will choose)"]))
-            combo.connect("notify::selected", lambda c, _p: setattr(self, "preset", ("recommended", "minimal", "custom")[c.get_selected()]))
-            pg.add(combo)
-            p.add(pg)
-            wg = Adw.PreferencesGroup(title=esc(core.WARNING_TITLE), description=esc(core.WARNING_BODY))
-            p.add(wg)
-            self.btn_skip.set_visible(False)
-            self.btn_prev.set_visible(False)
-            self.btn_go.set_label("I understand, start")
-            self.btn_go.set_sensitive(True)
-
-        def show_step(self, step):
-            n = len(steps)
-            self.where.set_text("Step %d of %d  -  %s" % (self.index + 1, n, PHASE_NAMES.get(step.phase, step.phase)))
-            status = detect_step(core, step)
-            self.status[step.id] = status
-            p = self.page()
-            g = Adw.PreferencesGroup(title=esc(step.title), description=esc(step.summary))
-            note = STATUS_NOTE[status] + ("  (reboot needed afterwards)" if step.reboot else "")
-            self.status_row = Adw.ActionRow(title="Status", subtitle=esc(note))
-            g.add(self.status_row)
-            more = Adw.ExpanderRow(title="What this does")
-            lbl = Gtk.Label(label=step.description or step.summary, wrap=True, xalign=0, margin_top=8, margin_bottom=10,
-                            margin_start=14, margin_end=14, selectable=False)
-            more.add_row(lbl)
-            g.add(more)
-            p.add(g)
-            self.widgets[step.id] = {}
-            if step.options:
-                og = Adw.PreferencesGroup(title="Options")
-                for opt in step.options:
-                    cur = self.values[step.id].get(opt.name, opt.default)
-                    if opt.kind == "multi":
-                        ex = Adw.ExpanderRow(title=esc(opt.label), subtitle=esc(opt.describe(cur)), expanded=True)
-                        sw_map = {}
-                        for val, label in opt.choices:
-                            sw = Adw.SwitchRow(title=esc(label))
-                            sw.set_active(val in cur.split(","))
-                            sw.connect("notify::active", lambda _s, _p, st=step, o=opt, m=sw_map, e=ex: self.multi_changed(st, o, m, e))
-                            ex.add_row(sw)
-                            sw_map[val] = sw
-                        og.add(ex)
-                        self.widgets[step.id][opt.name] = sw_map
-                    else:
-                        combo = Adw.ComboRow(title=esc(opt.label))
-                        combo.set_model(Gtk.StringList.new([label for _v, label in opt.choices]))
-                        vals = [v for v, _l in opt.choices]
-                        combo.set_selected(vals.index(cur) if cur in vals else 0)
-                        combo.connect("notify::selected", lambda c, _p, st=step, o=opt, vs=vals: self.values[st.id].__setitem__(o.name, vs[c.get_selected()]))
-                        og.add(combo)
-                p.add(og)
-            lg = Adw.PreferencesGroup(title="Output")
-            self.log = Gtk.TextView(editable=False, monospace=True, wrap_mode=Gtk.WrapMode.WORD_CHAR)
-            self.log.add_css_class("log")
-            sc = Gtk.ScrolledWindow(min_content_height=170)
-            sc.set_child(self.log)
-            lg.add(sc)
-            p.add(lg)
-            self.log_group = lg
-            lg.set_visible(False)
-            usable = status in ("applied", "not applied") and (hw_ok or step.kind != "fix" or args.force)
-            self.btn_skip.set_visible(True)
-            self.btn_prev.set_visible(True)
-            self.btn_prev.set_sensitive(usable and not self.busy)
-            self.btn_skip.set_sensitive(not self.busy)
-            if step.id in self.results:
-                self.btn_go.set_label("Next")
-            else:
-                self.btn_go.set_label("Apply again" if status == "applied" else ("Apply" if usable else "Next"))
-            self.btn_go.set_sensitive(not self.busy)
-            preselect = (self.preset == "recommended" and step.recommended) or (self.preset == "minimal" and step.minimal)
-            self.suggest = usable and status != "applied" and preselect
-            if self.suggest:
-                self.btn_go.add_css_class("suggested-action")
-            else:
-                self.btn_go.remove_css_class("suggested-action")
-
-        def multi_changed(self, step, opt, sw_map, expander):
-            picked = [v for v, sw in sw_map.items() if sw.get_active()]
-            self.values[step.id][opt.name] = ",".join(picked)
-            expander.set_subtitle(esc(opt.describe(",".join(picked))))
-
-        def show_finish(self):
-            self.where.set_text("All done")
-            self.progress.set_fraction(1.0)
-            p = self.page()
-            g = Adw.PreferencesGroup(title="Summary", description="What happened in this session.")
-            for s in steps:
-                r = self.results.get(s.id) or ("not applicable" if self.status.get(s.id) == "n/a" else "not visited")
-                g.add(Adw.ActionRow(title=esc(s.title), subtitle=esc(r)))
-            p.add(g)
-            tips = []
-            if self.needs_reboot:
-                tips.append("Reboot to finish: kernel, boot options or firmware changed.")
-            if self.needs_relogin:
-                tips.append("Log out and back in so GNOME Shell loads the on-screen keyboard.")
-            tips.append("Undo a step from a terminal with: tabify-GalaxyTPS wizard --revert STEP-ID")
-            tips.append("Other tools: tabify-GalaxyTPS gui (hardware-fix window), menu (text menu), list (status of each fix)")
-            p.add(Adw.PreferencesGroup(title="Next", description=esc("\n".join(tips))))
-            self.btn_skip.set_visible(False)
-            self.btn_prev.set_visible(False)
-            self.btn_go.set_label("Reboot now" if self.needs_reboot else "Close")
-            self.btn_go.set_sensitive(True)
-
-        # ---- navigation and actions -----------------------------------
-        def goto(self, i):
-            self.index = max(-1, min(len(steps), i))
-            self.show_page()
-
-        def on_back(self):
-            if not self.busy:
-                self.goto(self.index - 1)
-
-        def on_skip(self):
-            if self.busy or not (0 <= self.index < len(steps)):
-                return
-            self.results.setdefault(steps[self.index].id, SKIPPED)
-            self.goto(self.index + 1)
-
-        def on_preview(self):
-            self.start(preview=True)
-
-        def on_go(self):
-            if self.busy:
-                return
-            if self.index < 0:
-                self.goto(0)
-            elif self.index >= len(steps):
-                if self.needs_reboot:
-                    subprocess.run(["systemctl", "reboot"], check=False)
-                self.get_application().quit()
-            else:
-                step = steps[self.index]
-                if step.id in self.results or self.status.get(step.id) not in ("applied", "not applied"):
-                    self.goto(self.index + 1)
-                else:
-                    self.start(preview=False)
-
-        def append(self, text):
-            def _do():
-                buf = self.log.get_buffer()
-                buf.insert(buf.get_end_iter(), text)
-                # one persistent mark at the end, moved each time (a new mark per line would pile up)
-                mark = buf.get_mark("end")
-                if mark is None:
-                    mark = buf.create_mark("end", buf.get_end_iter(), False)
-                else:
-                    buf.move_mark(mark, buf.get_end_iter())
-                self.log.scroll_to_mark(mark, 0, False, 0, 0)
-                return False
-            GLib.idle_add(_do)
-
-        def on_close_request(self, _w):
-            """Closing while a root step runs would leave a package transaction running unattended."""
-            if not self.busy or getattr(self, "close_confirmed", False):
-                return False
-            ask_dialog(Adw, self, "A step is still running",
-                       "Closing now leaves the running change unattended. It will carry on in the background "
-                       "and you will not see whether it finishes. Wait for it unless you must stop.",
-                       [("wait", "Keep waiting"), ("close", "Close anyway")], "wait", destructive="close",
-                       on_response=lambda r: (setattr(self, "close_confirmed", True), self.close()) if r == "close" else None)
-            return True
-
-        def start(self, preview):
-            step = steps[self.index]
-            self.busy = True
-            for b in (self.btn_back, self.btn_skip, self.btn_prev, self.btn_go):
-                b.set_sensitive(False)
-            self.log_group.set_visible(True)
-            self.log.get_buffer().set_text("")
-            values = dict(self.values[step.id])
-            threading.Thread(target=self.worker, args=(step, values, preview), daemon=True).start()
-
-        def worker(self, step, values, preview):
-            rc, new_status = 1, None
-            try:
-                self.append("-- {}: {} --\n".format("preview" if preview else "applying", step.title))
-                rc = run_step(core, step, values, "apply", preview=preview, elevator="pkexec", on_output=self.append)
-                if rc == 0 and not preview:
-                    new_status = detect_step(core, step)          # off the UI thread; refreshes the status row
-            except Exception as exc:                              # never leave the window stuck in "busy"
-                self.append(f"!! unexpected error: {exc}\n")
-                rc = 1
-
-            def done():
-                try:
-                    if preview:
-                        self.append("-- preview finished; nothing was changed --\n" if rc == 0 else "!! preview failed (exit code %d) --\n" % rc)
-                    else:
-                        self.results[step.id] = DONE if rc == 0 else FAILED
-                        if rc == 0:
-                            self.needs_reboot = self.needs_reboot or step.reboot
-                            self.needs_relogin = self.needs_relogin or step.id == "on-screen-keyboard"
-                            state.setdefault("steps", {})[step.id] = {"options": values, "time": time.strftime("%Y-%m-%d %H:%M"), "result": DONE}
-                            if not save_state(core, state):
-                                self.toasts.add_toast(Adw.Toast(title="Could not save the wizard's progress"))
-                            if new_status:
-                                self.status[step.id] = new_status
-                                if self.status_row is not None:
-                                    self.status_row.set_subtitle(esc(STATUS_NOTE[new_status]))
-                            self.append("-- finished OK --\n")
-                        else:
-                            self.append("!! failed (exit code %d). You can fix the problem and apply again, or skip. --\n" % rc)
-                        self.btn_go.set_label("Next" if rc == 0 else "Apply again")
-                finally:
-                    self.busy = False
-                    for b in (self.btn_back, self.btn_skip, self.btn_prev, self.btn_go):
-                        b.set_sensitive(True)
-                return False
-            GLib.idle_add(done)
-
-        # ---- screenshots for the README (tabify-GalaxyTPS wizard --screenshot-dir DIR) ----
-        @staticmethod
-        def snap(widget, path, scale=2):
-            w, h = widget.get_width(), widget.get_height()
-            snapshot = Gtk.Snapshot.new()
-            snapshot.scale(scale, scale)
-            Gtk.WidgetPaintable.new(widget).snapshot(snapshot, w, h)
-            node = snapshot.to_node()
-            area = Graphene.Rect().init(0, 0, w * scale, h * scale)
-            widget.get_native().get_renderer().render_texture(node, area).save_to_png(path)
-
-        def run_shots(self, outdir, ids):
-            os.makedirs(outdir, exist_ok=True)
-            seq = [lambda: self.snap(self, os.path.join(outdir, "wizard-intro.png"))]
-            for sid in ids:
-                idx = next((i for i, s in enumerate(steps) if s.id == sid), None)
-                if idx is None:
-                    continue
-                seq.append(lambda i=idx: self.goto(i))
-                seq.append(lambda s=sid: self.snap(self, os.path.join(outdir, f"wizard-{s}.png")))
-            seq.append(lambda: self.get_application().quit())
-            delay = int(os.environ.get("TABPRO_SHOT_DELAY_MS", "2500"))
-
-            tries = {}
-
-            def run(i):
-                try:
-                    seq[i]()
-                except Exception as exc:             # a page not rendered yet: look again a few times
-                    tries[i] = tries.get(i, 0) + 1
-                    if tries[i] < 4:
-                        GLib.timeout_add(delay, run, i)
-                        return False
-                    print("screenshot step %d failed: %s" % (i, exc), file=sys.stderr)
-                if i + 1 < len(seq):
-                    GLib.timeout_add(delay, run, i + 1)
-                return False
-            run(0)
-
-    class App(Adw.Application):
-        def __init__(self):
-            super().__init__(application_id="io.github.tabify_GalaxyTPS.wizard" + (".screenshots" if args.screenshot_dir else ""))
-
-        def do_activate(self):
-            provider = Gtk.CssProvider()
-            if hasattr(provider, "load_from_string"):
-                provider.load_from_string(CSS.decode())
-            else:
-                provider.load_from_data(CSS)
-            Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-            win = Win(self)
-            win.present()
-            if args.screenshot_dir:
-                GLib.timeout_add(2500, lambda: (win.run_shots(args.screenshot_dir, ["repos", "remove-software", "on-screen-keyboard"]), False)[1])
-
-    return App().run([sys.argv[0]])

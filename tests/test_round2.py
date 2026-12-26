@@ -147,6 +147,55 @@ class StateRoutingTests(unittest.TestCase):
         self.assertEqual(seen[0][1], step("vlc").defaults())
 
 
+class StateOverrideTests(unittest.TestCase):
+    """TABPRO_WIZARD_STATE points the wizard at another progress file (tests); never honoured as root."""
+
+    def setUp(self):
+        self.saved_env = os.environ.get("TABPRO_WIZARD_STATE")
+        self.saved_euid = wizard.os.geteuid
+
+    def tearDown(self):
+        wizard.os.geteuid = self.saved_euid
+        if self.saved_env is None:
+            os.environ.pop("TABPRO_WIZARD_STATE", None)
+        else:
+            os.environ["TABPRO_WIZARD_STATE"] = self.saved_env
+
+    def test_override_is_the_exact_path_for_a_normal_user(self):
+        wizard.os.geteuid = lambda: 1000
+        os.environ["TABPRO_WIZARD_STATE"] = "/some/where/state.json"
+        self.assertEqual(wizard.state_path(core), "/some/where/state.json")
+
+    def test_override_is_ignored_as_root(self):
+        wizard.os.geteuid = lambda: 0
+        os.environ["TABPRO_WIZARD_STATE"] = "/some/where/state.json"
+        self.assertNotEqual(wizard.state_path(core), "/some/where/state.json")
+        self.assertTrue(wizard.state_path(core).endswith(os.path.join(".local", "state", "tabify-GalaxyTPS", "wizard.json")))
+
+    def test_without_the_variable_the_home_path_is_used(self):
+        os.environ.pop("TABPRO_WIZARD_STATE", None)
+        self.assertTrue(wizard.state_path(core).endswith("wizard.json"))
+        self.assertIn(".local", wizard.state_path(core))
+
+    def test_save_to_an_override_creates_no_directories_and_never_chowns(self):
+        wizard.os.geteuid = lambda: 1000
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["TABPRO_WIZARD_STATE"] = os.path.join(tmp, "missing-dir", "s.json")
+            self.assertFalse(wizard.save_state(core, {"steps": {}}))          # no makedirs for an override
+            self.assertFalse(os.path.exists(os.path.join(tmp, "missing-dir")))
+            path = os.path.join(tmp, "s.json")
+            os.environ["TABPRO_WIZARD_STATE"] = path
+            self.assertTrue(wizard.save_state(core, {"steps": {"a": {"result": "done"}}}))
+            self.assertEqual(json.loads(read(path)), {"steps": {"a": {"result": "done"}}})
+
+    def test_save_never_chowns_an_override_even_when_euid_is_zero_elsewhere(self):
+        # as root the override is not honoured at all, so a root save goes to the invoking user's home, not the variable
+        wizard.os.geteuid = lambda: 0
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["TABPRO_WIZARD_STATE"] = os.path.join(tmp, "s.json")
+            self.assertIsNone(wizard.state_override())
+
+
 # ---------------------------------------------------------------------------
 # B7: saving progress reports failure instead of hiding it
 # ---------------------------------------------------------------------------
@@ -323,6 +372,15 @@ class DefaultCommandTests(unittest.TestCase):
 # ---------------------------------------------------------------------------
 # W1/W2: markup escaping
 # ---------------------------------------------------------------------------
+class ManualAnchorTests(unittest.TestCase):
+    def test_every_step_has_a_heading_the_manual_page_button_can_find(self):
+        """The window scrolls docs/WIZARD.md to "<id> - <title>"; the heading must be there as a heading block."""
+        headings = {body.replace("`", "") for kind, body in core.md_blocks(core.read_doc(os.path.join(ROOT, "docs", "WIZARD.md")))
+                    if kind.startswith("h")}
+        for st in wizard.load_steps(core, core.load_fixes()):
+            self.assertIn(f"{st.id} - {st.title}", headings, st.id)
+
+
 class EscapeTests(unittest.TestCase):
     def test_esc(self):
         self.assertEqual(esc("TV & Streaming"), "TV &amp; Streaming")
@@ -339,7 +397,7 @@ class EscapeTests(unittest.TestCase):
 
     def test_data_derived_widget_text_is_escaped(self):
         """A raw '&' in a title, subtitle or description reaches libadwaita as markup and logs a warning."""
-        widgets = {"PreferencesGroup", "ActionRow", "ExpanderRow", "SwitchRow", "ComboRow", "Toast", "StatusPage", "Banner"}
+        widgets = {"PreferencesGroup", "ActionRow", "ExpanderRow", "SwitchRow", "ComboRow", "Toast", "StatusPage"}   # parse markup; Banner, WindowTitle, NavigationPage do not
         setters = {"set_title", "set_subtitle", "set_description"}
         returns_escaped = {"esc", "base_subtitle"}                # base_subtitle() escapes what it returns
         bad_literal = re.compile(r"&(?!(amp|lt|gt|quot|apos|#\d+);)|<")
@@ -357,10 +415,14 @@ class EscapeTests(unittest.TestCase):
             else:
                 problems.append(f"{where}: not wrapped in esc()")
 
-        for rel in ("wizard.py", "tabify-GalaxyTPS"):
+        plain_receivers = {"title_widget"}         # Adw.WindowTitle takes plain text (see MarkupTableTests)
+        for rel in ("wizard.py", "tabify-GalaxyTPS", "ui_window.py"):
             tree = ast.parse(read(os.path.join(ROOT, rel)))
             for node in ast.walk(tree):
                 if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                    continue
+                recv = node.func.value
+                if isinstance(recv, ast.Attribute) and recv.attr in plain_receivers:
                     continue
                 where = "%s:%d" % (rel, node.lineno)
                 if node.func.attr in widgets:
@@ -372,7 +434,7 @@ class EscapeTests(unittest.TestCase):
         self.assertEqual(problems, [])
 
     def test_no_deprecated_message_dialog_outside_the_fallback(self):
-        for rel in ("wizard.py", "tabify-GalaxyTPS"):
+        for rel in ("wizard.py", "tabify-GalaxyTPS", "ui_window.py"):
             self.assertNotIn("MessageDialog", read(os.path.join(ROOT, rel)), rel)
 
 
@@ -514,6 +576,52 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk
 mode, delay = sys.argv[1], int(sys.argv[2])
+if os.environ.get("TEST_WIDTH"):                 # open the window at an explicit width (a mapped window will not shrink)
+    _orig = Gtk.Window.set_default_size
+    Gtk.Window.set_default_size = lambda self, w, h: _orig(self, int(os.environ["TEST_WIDTH"]), h)
+sys.path.insert(0, %(root)r)
+import json, threading, time
+import ui_window, wizard
+DETECT = {}                                       # step id -> status; the shared controllable fake detect
+GATE = threading.Event()
+GATE.set()
+def fake_detect(core, step):
+    if os.environ.get("TEST_SLOW_DETECT"):
+        time.sleep(3)
+    GATE.wait(20)
+    return DETECT.get(step.id, "not applied")
+wizard.detect_step = fake_detect
+def wait_for(cond, timeout=10):
+    end = time.time() + timeout
+    ctx = GLib.MainContext.default()
+    tick = GLib.timeout_add(20, lambda: True)         # wakes a blocking iteration so the condition is looked at often
+    try:
+        while not cond() and time.time() < end:
+            ctx.iteration(True)
+    finally:
+        GLib.source_remove(tick)
+    return cond()
+def saved_ids(path=os.environ.get("TABPRO_WIZARD_STATE", "")):
+    try:
+        with open(path) as fh:
+            return sorted(json.load(fh).get("steps", {}))
+    except (OSError, ValueError):
+        return []
+def labels(w):
+    return [b.get_label() for b in w.action_buttons]
+def sens(w):
+    return [b.get_sensitive() for b in w.action_buttons]
+def hook_rc(rc, gate=None, calls=None):
+    def hook(core, st, values, action="apply", preview=False, elevator="sudo", on_output=None):
+        if calls is not None:
+            calls.append((st.id, action, preview))
+        if gate is not None:
+            gate.wait(20)
+        on_output("fake output\n")
+        if rc == "raise":
+            raise RuntimeError("boom")
+        return rc
+    return hook
 polls = [0]
 def windows():
     return [w for w in Gtk.Window.list_toplevels() if hasattr(w, "busy")]
@@ -523,11 +631,208 @@ def act():
             w.busy = True            # as if a root step were running: closing must ask first
             w.close()
             print("GUARD window_alive=%%s" %% (w in Gtk.Window.list_toplevels() and w.get_visible()), flush=True)
-        elif mode == "dialog" and hasattr(w, "pending"):
-            fix = next(iter(w.fixes_by_id.values()))
-            w.pending = lambda fix=fix: [(fix, "apply")]    # a pending change, whatever this machine reports
-            w.on_apply(None)         # the risk dialog
-            print("DIALOG shown=%%s" %% (getattr(w, "warn_dialog", None) is not None), flush=True)
+        elif mode == "dialog":
+            w.run_with_risk(w.steps[0], False)           # the risk dialog, whatever this machine reports
+            print("DIALOG shown=%%s busy=%%s" %% (w.warn_dialog is not None, w.busy), flush=True)
+        elif mode == "narrow":
+            print("NARROW width=%%s page=%%s collapsed=%%s sidebar=%%s" %% (w.get_width(), w.current_step_id, w.split_view.get_collapsed(),
+                                                         w.split_view.get_show_sidebar()), flush=True)
+            w.start_steps()
+            print("NARROW after-start list_button=%%s sidebar=%%s" %% (w.list_btn.get_visible(), w.split_view.get_show_sidebar()),
+                  flush=True)
+        elif mode == "wide":
+            print("WIDE width=%%s page=%%s collapsed=%%s sidebar=%%s" %% (w.get_width(), w.current_step_id, w.split_view.get_collapsed(),
+                                                                w.split_view.get_show_sidebar()), flush=True)
+            w.start_steps()
+            print("WIDE after-start collapsed=%%s sidebar=%%s" %% (w.split_view.get_collapsed(), w.split_view.get_show_sidebar()),
+                  flush=True)
+        elif mode == "busyrule":
+            step = w.steps[0]
+            w.show_step(step)
+            w.busy, w.running_id = True, step.id
+            w.apply_busy_state()
+            print("BUSY list=%%s buttons=%%s limits=%%s" %% (w.listbox.get_sensitive(),
+                  [b.get_sensitive() for b in w.action_buttons], w.act_limits.get_enabled()), flush=True)
+            w.busy, w.running_id = False, None
+            w.apply_busy_state()
+            print("IDLE list=%%s limits=%%s" %% (w.listbox.get_sensitive(), w.act_limits.get_enabled()), flush=True)
+        elif mode == "page":
+            print("PAGE %%s resume=%%s" %% (w.current_step_id, getattr(w.resume_step(), "id", None)), flush=True)
+        elif mode == "docs":
+            step = w.steps[0]
+            w.show_limitations()
+            wait_for(lambda: False, 0.3)
+            print("DOCS limitations=%%s" %% w.nav.get_visible_page().get_title(), flush=True)
+            w.nav.pop()
+            w.show_manual(step)                       # opened while the first page may still be closing: no duplicate-tag error
+            wait_for(lambda: False, 0.3)
+            print("DOCS manual=%%s" %% w.nav.get_visible_page().get_title(), flush=True)
+            w.nav.pop()
+            wait_for(lambda: False, 0.5)
+            print("DOCS back=%%s" %% w.nav.get_visible_page().get_title(), flush=True)
+        elif mode == "preset":
+            w.set_preset("minimal")
+            w.set_preset("recommended")
+            print("PRESET busy=%%s page=%%s results=%%s" %% (w.busy, w.current_step_id, w.results), flush=True)
+        elif mode == "skipfail":
+            step = w.steps[0]
+            ui_window.run_step_hook = hook_rc(1)
+            w.run(step, "apply", False)
+            wait_for(lambda: not w.busy)
+            print("FAILED results=%%s" %% w.results.get(step.id), flush=True)
+            w.skip(step)
+            print("SKIPPED results=%%s resume=%%s" %% (w.results.get(step.id), w.resume_step().id), flush=True)
+        elif mode == "raising":
+            step = w.steps[0]
+            ui_window.run_step_hook = hook_rc("raise")
+            w.run(step, "apply", False)
+            ok = wait_for(lambda: not w.busy)
+            print("RAISED idle=%%s results=%%s saved=%%s" %% (ok, w.results.get(step.id), saved_ids()), flush=True)
+        elif mode == "buttons":
+            step = w.steps[0]
+            out = {}
+            for status in ("not applied", "applied", "n/a", "error"):
+                w.detected[step.id] = status
+                w.show_step(step)
+                out[status] = (labels(w), sens(w))
+            w.detected.pop(step.id)
+            w.show_step(step)
+            out["checking"] = (labels(w), sens(w))
+            for k, v in out.items():
+                print("BUTTONS %%s %%s %%s" %% (k.replace(" ", "_"), "|".join(v[0]), v[1]), flush=True)
+            DETECT[step.id] = "error"
+            w.recheck(step)
+            wait_for(lambda: w.detected.get(step.id) == "error")
+            print("RECHECK1 %%s" %% "|".join(labels(w)), flush=True)
+            DETECT[step.id] = "not applied"
+            w.recheck(step)
+            wait_for(lambda: w.detected.get(step.id) == "not applied")
+            print("RECHECK2 %%s" %% "|".join(labels(w)), flush=True)
+        elif mode == "applieduntilrefresh":
+            step = w.steps[0]
+            ui_window.run_step_hook = hook_rc(0)
+            GATE.clear()                       # detection after the run stays pending
+            w.run(step, "apply", False)
+            wait_for(lambda: not w.busy)
+            print("AFTERRUN labels=%%s sensitive=%%s" %% ("|".join(labels(w)), sens(w)), flush=True)
+            GATE.set()
+            wait_for(lambda: w.detected.get(step.id) is not None)
+            print("REFRESHED labels=%%s" %% "|".join(labels(w)), flush=True)
+        elif mode == "lastnext":
+            for s_ in w.steps:
+                w.detected[s_.id] = "not applied"
+            last = w.steps[-1]
+            w.show_step(last)
+            w.go_next(last)
+            print("LASTNEXT page=%%s" %% w.current_step_id, flush=True)
+            w.detected[w.steps[1].id] = "n/a"
+            w.show_step(w.steps[0])
+            w.go_next(w.steps[0])
+            print("SKIPNA page=%%s expect=%%s" %% (w.current_step_id, w.steps[2].id), flush=True)
+        elif mode == "na":
+            step = w.steps[0]
+            w.detected[step.id] = "not applied"
+            w.show_step(step)
+            first = w.title_widget.get_subtitle()
+            w.detected[step.id] = "n/a"
+            w.update_chrome()
+            print("NA before=%%r after=%%r dots=%%s" %% (first, w.title_widget.get_subtitle(), w.dots.get_visible()), flush=True)
+        elif mode == "subtitle":
+            step = w.steps[0]
+            gate = threading.Event()
+            ui_window.run_step_hook = hook_rc(0, gate)
+            w.show_step(step)
+            w.run(step, "apply", False)
+            w.update_chrome()
+            w.on_detect_idle()
+            print("SUBTITLE %%s" %% w.title_widget.get_subtitle(), flush=True)
+            gate.set()
+            wait_for(lambda: not w.busy)
+        elif mode == "collapsed":
+            w.show_step(w.steps[0])
+            print("COLLAPSED_START collapsed=%%s" %% w.split_view.get_collapsed(), flush=True)
+            w.on_collapsed_changed(True)
+            print("COLLAPSED sidebar=%%s" %% w.split_view.get_show_sidebar(), flush=True)
+            w.on_collapsed_changed(False)
+            print("WIDENED sidebar=%%s" %% w.split_view.get_show_sidebar(), flush=True)
+        elif mode in ("closeanyway", "closeanyway-revert"):
+            step = w.steps[0]
+            gate = threading.Event()
+            action = "apply" if mode == "closeanyway" else "revert"
+            if action == "revert":
+                w.state.setdefault("steps", {})[step.id] = {"options": {}, "time": "t", "result": "done"}
+                wizard.save_state(w.core, w.state)
+            ui_window.run_step_hook = hook_rc(0, gate)
+            w.run(step, action, False)
+            w.close()                                          # asks first
+            print("ASKED dialog=%%s alive=%%s" %% (w.dialog_open(), w.get_visible()), flush=True)
+            w.answer_dialog("wait")
+            print("KEPT busy=%%s dialog=%%s alive=%%s" %% (w.busy, w.dialog_open(), w.get_visible()), flush=True)
+            w.close()
+            w.answer_dialog("close")
+            gate.set()
+            wait_for(lambda: not w.held and not w.busy)
+            print("CLOSED %%s saved=%%s" %% (action, saved_ids()), flush=True)
+        elif mode.startswith("reboot-"):
+            kind = mode.split("-", 1)[1]
+            quits = []
+            ui_window.quit_hook = lambda: quits.append(1)
+            ui_window.reboot_command = {"ok": ["true"], "fail": ["false"], "missing": ["/nonexistent/reboot"],
+                                        "timeout": ["sleep", "5"]}[kind]
+            if kind == "timeout":
+                ui_window.REBOOT_TIMEOUT = 1
+            w.reboot.add(w.steps[0].id)                        # a step that needs a reboot: the finish page offers the button
+            w.show_finish()
+            w.reboot_now()
+            during = (w.rebooting, w.listbox.get_sensitive(), sens(w))
+            w.close()                                          # the guard covers a reboot in progress
+            print("REBOOTING flag=%%s list=%%s buttons=%%s guard_dialog=%%s" %% (during + (w.dialog_open(),)), flush=True)
+            w.answer_dialog("wait")
+            wait_for(lambda: not w.rebooting, 15)
+            print("REBOOTED %%s quits=%%s rebooting=%%s list=%%s buttons=%%s" %% (kind, len(quits), w.rebooting, w.listbox.get_sensitive(), sens(w)), flush=True)
+        elif mode == "startpage":
+            gate = threading.Event()
+            ui_window.run_step_hook = hook_rc(0, gate)
+            app = w.get_application()
+            w.show_step(w.steps[-1])
+            w.run(w.steps[-1], "apply", False)
+            app.activate_action("start-page", GLib.Variant.new_string("hardware"))
+            wait_for(lambda: False, 0.5)
+            print("BUSY_LAUNCH page=%%s" %% w.current_step_id, flush=True)
+            gate.set()
+            wait_for(lambda: not w.busy)
+            w.show_step(w.steps[-1])
+            app.activate_action("start-page", GLib.Variant.new_string("hardware"))
+            wait_for(lambda: w.current_step_id != w.steps[-1].id, 3)
+            first_hw = next((s_.id for s_ in w.steps if s_.phase == wizard.HARDWARE_PHASE), w.steps[0].id)
+            print("IDLE_LAUNCH page=%%s expect=%%s" %% (w.current_step_id, first_hw), flush=True)
+        elif mode == "runrevert":
+            step = next(s for s in w.steps if os.path.isfile(s.script("revert")))
+            calls = []
+            def hook(core, st, values, action="apply", preview=False, elevator="sudo", on_output=None):
+                calls.append((st.id, action, preview))
+                on_output("fake output\n")
+                return 0
+            ui_window.run_step_hook = hook
+            def phase2():
+                print("APPLIED results=%%s saved=%%s" %% (w.results.get(step.id), step.id in w.state.get("steps", {})), flush=True)
+                w.run(step, "revert", False)
+                GLib.timeout_add(1500, phase3)
+                return False
+            def phase3():
+                print("REVERTED results=%%s saved=%%s calls=%%s" %% (w.results.get(step.id), step.id in w.state.get("steps", {}),
+                      calls), flush=True)
+                w.run(step, "apply", True)
+                GLib.timeout_add(1000, phase4)
+                return False
+            def phase4():
+                print("PREVIEW results=%%s calls=%%s" %% (w.results.get(step.id), calls[-1]), flush=True)
+                GLib.timeout_add(300, finish)
+                return False
+            w.run(step, "apply", False)
+            GLib.timeout_add(1500, phase2)
+    if mode not in ("plain", "guard", "dialog", "narrow", "wide", "busyrule", "runrevert"):
+        GLib.timeout_add(300, finish)                 # the mode is done: close now, not at a fixed time
     return False
 def finish():
     for w in windows():
@@ -551,12 +856,13 @@ def poll():
         GLib.timeout_add(1500, finish)
     else:
         GLib.timeout_add(delay, act)
-        GLib.timeout_add(delay + 1500, finish)
+        GLib.timeout_add(delay + (1500 if mode in ("plain", "guard", "dialog", "narrow", "wide", "busyrule") else 40000), finish)
     return False
 GLib.timeout_add(50, poll)
 sys.argv = ["tabify-GalaxyTPS"] + sys.argv[3:]
 runpy.run_path(%(tool)r, run_name="__main__")
 """
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 ALLOWED = (re.compile(r"gdk_frame_timings_presented"),)
 SUSPECT = re.compile(r"Warning|WARNING|Gtk-|Gdk-|Adwaita-|Traceback", re.I)
@@ -570,39 +876,78 @@ def have_display():
     return probe.returncode == 0
 
 
+MARKUP_PROBE = r"""
+import gi
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw
+Adw.init()
+t = "A & B <c>"
+print("ActionRow", Adw.ActionRow(title=t).get_use_markup())
+print("ExpanderRow", Adw.ExpanderRow(title=t).get_use_markup())
+print("Banner", Adw.Banner(title=t).get_use_markup())
+print("NavigationPage", Adw.NavigationPage(title=t, tag="x").get_title() == t)
+print("WindowTitle", Adw.WindowTitle(title=t, subtitle=t).get_subtitle() == t)
+"""
+
+# The expected table: which widgets read their text as markup (so need esc()) and which are plain text.
+MARKUP_TABLE = {"ActionRow": "True", "ExpanderRow": "True", "Banner": "False", "NavigationPage": "True", "WindowTitle": "True"}
+
+
+@unittest.skipUnless(have_display(), "needs PyGObject with GTK 4, libadwaita and a display")
+class MarkupTableTests(unittest.TestCase):
+    """ActionRow and ExpanderRow parse markup (use esc()); Banner does not by default (no esc, and none is used); NavigationPage and WindowTitle return the text
+    unchanged (never esc()). StatusPage has no property: it is escaped in the code and checked by the static rule.
+    [UNVERIFIED on libadwaita 1.4 vs 1.5 until the container run]."""
+
+    def test_widget_markup_table(self):
+        r = subprocess.run([sys.executable, "-B", "-c", MARKUP_PROBE], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = dict(line.split() for line in r.stdout.splitlines())
+        self.assertEqual(got, MARKUP_TABLE)
+
+
 @unittest.skipUnless(have_display(), "needs PyGObject with GTK 4, libadwaita and a display")
 class WindowSmokeTests(unittest.TestCase):
-    def isolated(self, tmp, slow_detection=False):
+    def isolated(self, tmp, slow_detection=False, width=None):
         """PATH and HOME for a window run: elevators are marker scripts (so a spawned step is noticed), no state anywhere."""
         mark = os.path.join(tmp, "spawned")
         scripts = {"sudo": 'echo "$0 $*" >> "%s"; exit 1' % mark, "pkexec": 'echo "$0 $*" >> "%s"; exit 1' % mark}
-        if slow_detection:                       # every detect.sh takes a while, so detection is certainly in flight
-            scripts["bash"] = 'sleep 3; exec %s "$@"' % shutil.which("bash")
         fake = make_fake_path(tmp, scripts)
         env = {k: os.environ[k] for k in ("WAYLAND_DISPLAY", "DISPLAY", "XDG_RUNTIME_DIR", "XDG_SESSION_TYPE",
-                                          "DBUS_SESSION_BUS_ADDRESS", "XDG_CURRENT_DESKTOP") if k in os.environ}
+                                          "DBUS_SESSION_BUS_ADDRESS", "XDG_CURRENT_DESKTOP", "GDK_BACKEND", "GSK_RENDERER",
+                                          "LIBGL_ALWAYS_SOFTWARE", "NO_AT_BRIDGE") if k in os.environ}
         env.update({"PATH": fake, "HOME": tmp, "XDG_STATE_HOME": tmp, "XDG_CONFIG_HOME": tmp, "XDG_DATA_HOME": tmp,
-                    "XDG_CACHE_HOME": tmp, "TABPRO_STATE_DIR": tmp})
+                    "XDG_CACHE_HOME": tmp, "TABPRO_STATE_DIR": tmp,
+                    "TABPRO_WIZARD_STATE": os.path.join(tmp, "progress-state.json")})
+        if slow_detection:                       # the fake detect takes a while, so detection is certainly in flight
+            env["TEST_SLOW_DETECT"] = "1"
+        if width:
+            env["TEST_WIDTH"] = str(width)
         return env, mark
 
-    def check(self, r, tmp, mark):
+    def check(self, r, tmp, mark, writes_state=False):
         suspects = [ln for ln in r.stderr.splitlines() if SUSPECT.search(ln) and not any(a.search(ln) for a in ALLOWED)]
         self.assertEqual(suspects, [], "\n".join(r.stderr.splitlines()[-15:]))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr[-800:])
         self.assertFalse(os.path.exists(mark), "a window started a root step: " + read(mark) if os.path.exists(mark) else "")
-        written = [f for _d, _s, files in os.walk(tmp) for f in files if f == "wizard.json"]
-        self.assertEqual(written, [], "a window wrote the progress file")
+        written = [f for _d, _s, files in os.walk(tmp) for f in files if f in ("wizard.json", "progress-state.json")]
+        if not writes_state:
+            self.assertEqual(written, [], "a window wrote the progress file")
 
-    def run_window(self, mode, delay, *args, slow=False):
+    def run_window(self, mode, delay, *args, slow=False, width=None, writes_state=False, seed=None):
         with tempfile.TemporaryDirectory() as tmp:
-            env, mark = self.isolated(tmp, slow)
+            env, mark = self.isolated(tmp, slow, width)
+            if seed is not None:                                  # saved progress written before the window opens
+                with open(env["TABPRO_WIZARD_STATE"], "w", encoding="utf-8") as fh:
+                    json.dump(seed, fh)
             driver = os.path.join(tmp, "driver.py")
             with open(driver, "w", encoding="utf-8") as fh:
-                fh.write(DRIVER % {"tool": TOOL})
+                fh.write(DRIVER % {"tool": TOOL, "root": ROOT_DIR})
             r = subprocess.run([sys.executable, "-B", driver, mode, str(delay), "--force"] + list(args), env=env,
                                capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL, cwd=tmp)
             self.assertNotIn("NO WINDOW", r.stdout)
-            self.check(r, tmp, mark)
+            self.check(r, tmp, mark, writes_state)
             return r
 
     def test_fix_window_opens_and_closes(self):
@@ -614,7 +959,126 @@ class WindowSmokeTests(unittest.TestCase):
 
     def test_fix_window_risk_dialog_then_close(self):
         r = self.run_window("dialog", 2500, "gui")
-        self.assertIn("DIALOG shown=True", r.stdout)
+        self.assertIn("DIALOG shown=True busy=False", r.stdout)        # asked first, nothing started
+
+    def test_wide_window_shows_the_list_from_the_first_step(self):
+        r = self.run_window("wide", 2500, "wizard", width=1200)
+        if "collapsed=True" in r.stdout.splitlines()[0]:
+            self.skipTest("the window did not get the requested width (small screen or tiling compositor)")
+        self.assertIn("page=welcome collapsed=False sidebar=False", r.stdout)           # hidden on the welcome page
+        self.assertIn("WIDE after-start collapsed=False sidebar=True", r.stdout)
+
+    def test_narrow_window_collapses_the_list_behind_a_button(self):
+        r = self.run_window("narrow", 2500, "wizard", width=480)
+        if "NARROW width=" in r.stdout and int(r.stdout.split("NARROW width=")[1].split()[0]) > 700:
+            self.skipTest("the compositor ignores the requested window width (tiling); covered in the Xvfb container run")
+        self.assertRegex(r.stdout, r"NARROW width=\d+ page=welcome collapsed=True sidebar=False")
+        self.assertIn("NARROW after-start list_button=True sidebar=False", r.stdout)
+
+    def test_busy_rule_locks_the_window_and_unlocks_it(self):
+        r = self.run_window("busyrule", 2500, "wizard", width=1200)
+        busy = next(ln for ln in r.stdout.splitlines() if ln.startswith("BUSY"))
+        self.assertIn("list=False", busy)
+        self.assertIn("limits=False", busy)
+        self.assertNotIn("True", busy.split("buttons=")[1].split("limits")[0])     # every action button is off
+        idle = next(ln for ln in r.stdout.splitlines() if ln.startswith("IDLE"))
+        self.assertIn("list=True limits=True", idle)
+
+    def out(self, mode, **kw):
+        return self.run_window(mode, 2500, "wizard", width=1200, **kw).stdout
+
+    def test_first_run_shows_welcome_and_saved_progress_shows_all_set(self):
+        self.assertRegex(self.out("page"), r"PAGE welcome resume=\S+")
+        done = {"steps": {"snapshot": {"options": {}, "time": "t", "result": "done"}}}
+        o = self.run_window("page", 2500, "wizard", width=1200, seed=done, writes_state=True).stdout
+        self.assertRegex(o, r"PAGE all-set resume=\S+")
+
+    def test_docs_viewer_and_limitations_open_and_go_back(self):
+        o = self.out("docs")
+        self.assertIn("DOCS limitations=Known limitations", o)
+        self.assertRegex(o, r"DOCS manual=(?!Known limitations|Setup)\S")
+        self.assertIn("DOCS back=Setup", o)
+
+    def test_a_preset_marks_steps_but_never_runs_one(self):
+        o = self.out("preset")                  # check() also fails the test if a root step was started
+        self.assertIn("PRESET busy=False page=welcome results={}", o)
+
+    def test_failed_step_then_skip_moves_resume_on(self):
+        o = self.out("skipfail")
+        self.assertIn("FAILED results=failed", o)
+        self.assertRegex(o, r"SKIPPED results=skipped resume=(?!snapshot)\S+")
+
+    def test_a_raising_step_hook_never_leaves_the_window_busy(self):
+        o = self.out("raising")
+        self.assertIn("RAISED idle=True results=failed saved=[]", o)
+
+    def test_buttons_follow_detection(self):
+        o = self.out("buttons")
+        line = lambda k: next(ln for ln in o.splitlines() if ln.startswith("BUTTONS " + k + " "))   # noqa: E731
+        self.assertIn("Skip|Preview|Apply", line("not_applied"))
+        self.assertIn("Next|Revert", line("applied"))
+        self.assertIn(" Next ", line("n/a") + " ")
+        self.assertNotIn("Apply", line("n/a"))
+        self.assertIn("Check again|Skip|Next", line("error"))
+        checking = line("checking")
+        self.assertIn("Next", checking)
+        self.assertIn("[False]", checking)                       # insensitive while checking
+        self.assertIn("RECHECK1 Check again|Skip|Next", o)
+        self.assertIn("RECHECK2 Skip|Preview|Apply", o)
+
+    def test_buttons_stay_off_until_the_refresh_after_a_run(self):
+        o = self.out("applieduntilrefresh", writes_state=True)
+        self.assertIn("AFTERRUN labels=Next sensitive=[False]", o)
+        self.assertIn("REFRESHED labels=Skip|Preview|Apply", o)       # applied OK but still detected as not applied: Apply stays
+
+    def test_next_goes_to_finish_after_the_last_step_and_skips_n_a(self):
+        o = self.out("lastnext")
+        self.assertIn("LASTNEXT page=finish", o)
+        self.assertRegex(o, r"SKIPNA page=(\S+) expect=\1")
+
+    def test_not_applicable_step_shows_no_number(self):
+        o = self.out("na")
+        self.assertRegex(o, r"NA before='Step 1 of \d+' after='Not applicable' dots=False")
+
+    def test_header_keeps_naming_the_running_step(self):
+        self.assertIn("SUBTITLE Running:", self.out("subtitle", writes_state=True))
+
+    def test_list_closes_when_collapsed_and_returns_when_widened(self):
+        o = self.out("collapsed")
+        if "COLLAPSED_START collapsed=True" in o:
+            self.skipTest("the window did not get the requested width (small screen or tiling compositor)")
+        self.assertIn("COLLAPSED sidebar=False", o)
+        self.assertIn("WIDENED sidebar=True", o)
+
+    def test_close_anyway_still_records_an_apply(self):
+        o = self.out("closeanyway", writes_state=True)
+        self.assertIn("ASKED dialog=True alive=True", o)
+        self.assertIn("KEPT busy=True dialog=False alive=True", o)
+        self.assertRegex(o, r"CLOSED apply saved=\['[a-z0-9-]+'\]")
+
+    def test_close_anyway_still_records_a_revert(self):
+        o = self.out("closeanyway-revert", writes_state=True)
+        self.assertIn("CLOSED revert saved=[]", o)
+
+    def test_reboot_paths(self):
+        ok = self.out("reboot-ok", writes_state=True)
+        self.assertIn("REBOOTING flag=True list=False buttons=[False, False] guard_dialog=True", ok)
+        self.assertIn("REBOOTED ok quits=1", ok)
+        for kind in ("fail", "missing", "timeout"):
+            o = self.out("reboot-" + kind, writes_state=True)
+            self.assertRegex(o, "REBOOTED %s quits=0 rebooting=False list=True buttons=\\[True, True\\]" % kind)
+
+    def test_second_launch_is_ignored_while_busy_and_honoured_when_idle(self):
+        o = self.out("startpage", writes_state=True)
+        busy = next(ln for ln in o.splitlines() if ln.startswith("BUSY_LAUNCH"))
+        self.assertNotIn("page=finish", busy)
+        self.assertRegex(o, r"IDLE_LAUNCH page=(\S+) expect=\1")
+
+    def test_apply_revert_and_preview_through_the_window(self):
+        r = self.run_window("runrevert", 2500, "wizard", width=1200, writes_state=True)
+        self.assertIn("APPLIED results=done saved=True", r.stdout)
+        self.assertIn("REVERTED results=reverted saved=False", r.stdout)
+        self.assertRegex(r.stdout, r"PREVIEW results=reverted calls=\('[a-z0-9-]+', 'apply', True\)")
 
     def test_fix_window_close_guard(self):
         r = self.run_window("guard", 2500, "gui")

@@ -65,3 +65,21 @@ dropped, re-plan blocked); a missing-elevator test; step-selection tests; a no-c
 that data-derived widget text is escaped; a GTK-free test of `DetectPool`; and a window smoke test in a subprocess with a temporary home
 that fails on any unallowlisted `Warning`, `Gtk-`, `Gdk-` or `Adwaita-` line (skipped without PyGObject or a display). CI
 (`.github/workflows/ci.yml`) runs the unit tests, ruff and shellcheck in a Fedora container. It targets GitHub only.
+
+## Window tests (UI redesign)
+
+`tests/test_step_model.py` needs no display (first run, resume point, row states, the "Step N of M" numbers, no `gi` import).
+`tests/test_round2.py` `WindowSmokeTests` run the real window in a subprocess with a controllable fake detect (a per-step status map, a
+slow switch and a release gate), `TABPRO_WIZARD_STATE` pointing into a temp directory (the override is ignored as root), marker `sudo`
+and `pkexec` scripts, and a step hook in place of `run_step`. They cover the busy rule, apply, revert and preview, Skip after a failure,
+a raising hook, the button table, Check again, Next and Finish, Close anyway still saving the result, the reboot paths (ok, failed,
+missing, timed out), the second launch while busy, and the collapsed sidebar. `MarkupTableTests` asserts which libadwaita widgets
+read their text as markup; the static `esc()` rule follows that table. The narrow-layout cases skip unless the window really gets
+the requested width (a tiling compositor ignores it), so they run in the Fedora containers:
+
+    podman run --rm -v REPO:/src:ro -v SCRIPTS:/s:ro registry.fedoraproject.org/fedora:39 bash /s/run.sh
+
+where `run.sh` installs `python3 python3-gobject gtk4 libadwaita xorg-x11-server-Xvfb dbus-daemon git adwaita-icon-theme
+mesa-dri-drivers`, exports `GDK_BACKEND=x11 GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1 NO_AT_BRIDGE=1`, allows the GL noise lines
+(`libEGL`, `MESA`, `glx:`, `zink`) in `ALLOWED` for the container copy only, and runs the tests under
+`xvfb-run -a dbus-run-session --`. Use Fedora 39 (libadwaita 1.4.8) and 40 (1.5).

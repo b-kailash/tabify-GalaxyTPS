@@ -1,6 +1,6 @@
 # UI redesign: one light, airy window (proposal)
 
-Status: **proposal, not implemented.** Decisions so far came from the owner: merge the two windows into one app, a light and airy
+Status: **accepted and implemented** (`ui_window.py`, `step_model.py`). Decisions came from the owner: merge the two windows into one app, a light and airy
 style (no glass effects), one focused card per step, follow the system light/dark setting with a blue-teal accent.
 
 ## Why
@@ -53,7 +53,7 @@ generous white space, large type, flat soft surfaces, thin dividers instead of b
 * One row per step: status icon (done, not applied, needs a reboot, not applicable, failed), title, one-word status; the current step
   is highlighted; phases are shown as small group headings (Safety, System, Hardware, Speed, Cleanup, Apps, Touch).
 * Tapping a row opens that step's card. Jumping is always allowed: every step detects its own state, so order is advice, not a lock.
-  A step that needs the earlier hardware phase's reboot shows "reboot first" on its card instead of being blocked.
+  There is no "reboot first" gate on a card: a step that needs a reboot shows "reboot to finish" on its card and row for the rest of the session, and the Finish page offers Reboot now.
 * Status icons refresh in the background (`DetectPool`) after every apply, so the list never shows stale state.
 * Keyboard and screen reader: the list is one labelled list box; arrow keys move, Enter opens.
 
@@ -73,12 +73,17 @@ generous white space, large type, flat soft surfaces, thin dividers instead of b
   stops growing.
 * The core stays GTK-free: `wizard.py` state, `clean_values`, `detect_pool.DetectPool`, `textutil.esc` and `dialogs.ask_dialog` are reused as they are.
   Text from data still goes through `esc()` at the widget; the static test keeps enforcing it.
-* `gui` becomes an alias for the same window (opened on the first hardware step), so scripts and docs keep working. `menu`, `list`,
+* `gui` opens the same window, through the same step selection as `wizard` (`--only`, `--skip`, hardware steps left out on other machines unless `--force`), on the first hardware step (a notice banner on that card when hardware steps were left out); a second `gui` launch hands over to the running window and carries only the start page (ignored with a toast while a step runs or a dialog is open). `menu`, `list`,
   `apply`, `revert` and the rest of the command line are unchanged, so the switch-style fix window and its pending-changes summary
   are retired, not ported. Going back to one fix later is: open the app, jump to that step, press Revert.
 * The screenshot driver (`--screenshot-dir`) is rewritten for the new pages; the window smoke tests keep their rules (no warnings,
   no state written, no root step started).
-* Baseline: libadwaita 1.5 (Fedora 40) for `Adw.AlertDialog` and `NavigationView`; the tablet has 1.10.
+* Baseline: libadwaita 1.4 (Fedora 39): `Adw.OverlaySplitView`, `Adw.Breakpoint`, `NavigationView`; `Adw.AlertDialog` (1.5) with a `MessageDialog` fallback in `dialogs.py`; the tablet has 1.10.
+* Module layout: `step_model.py` (GTK-free: row states, resume point, first run), `ui_window.py` (the window; GTK imported lazily), `wizard.py` (steps, state, text wizard, `cmd_wizard_gui` entry point), `tabify-GalaxyTPS` (`cmd_gui` entry point, docs helpers).
+* First run versus returning is decided from the saved progress file only, at window open (`TABPRO_WIZARD_STATE` overrides its path for tests, never as root); a returning user gets the All set page and resumes at the first step that is not done, not applicable and not skipped.
+* Busy rule: while a step runs the list, Back, Skip, Preview, Apply, Revert, presets, Manual page and Known limitations are disabled; Quit and closing go through the close guard ("Close anyway" keeps the process alive until the step's result is saved).
+* Revert: confirmation, default options, clears the saved entry; Run again for oneshot or option steps. Buttons follow detection only (checking, error with Check again, not applicable, applied, not applied).
+* Docs: a Manual page button on every card opens the step's page (hardware fixes) or its heading in `docs/WIZARD.md`, and the menu has Known limitations.
 
 ## Out of scope
 
