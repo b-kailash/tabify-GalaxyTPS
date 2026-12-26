@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Galaxy TabPro S setup
+Comment=Fixes and a guided setup for the Samsung Galaxy TabPro S on Fedora
+Exec=@EXEC@
+Icon=io.github.tabify_GalaxyTPS
+Terminal=false
+Categories=System;Settings;
+Keywords=tabpro;samsung;tablet;fedora;setup;

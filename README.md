@@ -113,6 +113,21 @@ collapses behind a header button.
 Regenerate them with `./tabify-GalaxyTPS wizard --screenshot-dir docs/screenshots` (run it inside a desktop session; it renders the
 window itself and quits). Add `--force` to include the hardware steps on a machine that is not a TabPro S.
 
+## Install
+
+Download `tabify-GalaxyTPS.tar.gz` from the latest release, unpack it and run the installer. It adds an
+app-grid entry and a `tabify-GalaxyTPS` command. A clone of the repository is not needed.
+
+```sh
+tar xzf tabify-GalaxyTPS.tar.gz && cd tabify-GalaxyTPS
+sudo ./install.sh --system    # recommended: root-owned copy in /usr/local, because steps run as root
+./install.sh                  # or for this user only (~/.local)
+./install.sh --uninstall      # add --system with sudo for a system install
+```
+
+> **Distributions:** Fedora only for now (the steps use `dnf`, RPM Fusion and Fedora's kernel tooling).
+> **Ubuntu support is to come.**
+
 ## Use
 
 ```sh

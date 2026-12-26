@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tabify-GalaxyTPS: Linux setup and fixes for the Samsung Galaxy TabPro S</title>
+<meta name="description" content="A light setup window and undoable fixes for the Samsung Galaxy TabPro S on Fedora: speakers, auto-rotate, Wi-Fi firmware and a guided setup.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<style>
+:root{--bg:#fbfcfd;--fg:#1d2327;--mut:#5b6670;--card:#fff;--line:#e2e8ec;--acc:#1c7c8c;--accfg:#fff;--warn:#fff6e0;--warnl:#e9cf8f}
+@media(prefers-color-scheme:dark){:root{--bg:#17191c;--fg:#e8ecee;--mut:#9aa6ae;--card:#202327;--line:#2f353a;--acc:#4db6c6;--accfg:#06262c;--warn:#2b2412;--warnl:#5a4a1c}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:17px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+a{color:var(--acc)}
+.wrap{max-width:60rem;margin:0 auto;padding:0 1.25rem}
+header{padding:4rem 0 2rem}
+h1{font-size:clamp(1.9rem,5vw,2.9rem);line-height:1.15;margin:0 0 1rem}
+h2{font-size:1.5rem;margin:3rem 0 1rem}
+.lead{font-size:1.2rem;color:var(--mut);max-width:42rem}
+.btns{display:flex;flex-wrap:wrap;gap:.75rem;margin-top:1.5rem}
+.btn{display:inline-block;padding:.75rem 1.4rem;border-radius:999px;text-decoration:none;font-weight:600;border:2px solid var(--acc)}
+.btn.main{background:var(--acc);color:var(--accfg)}
+.shot{width:100%;height:auto;border-radius:18px;border:1px solid var(--line);margin:2rem 0 0;display:block}
+.grid{display:grid;gap:1rem;grid-template-columns:repeat(auto-fit,minmax(15rem,1fr))}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:1.1rem 1.25rem}
+.card h3{margin:.1rem 0 .4rem;font-size:1.05rem}
+.card p{margin:0;color:var(--mut);font-size:.95rem}
+.shots{display:grid;gap:1rem;grid-template-columns:repeat(auto-fit,minmax(18rem,1fr))}
+.shots img{width:100%;height:auto;border-radius:14px;border:1px solid var(--line)}
+pre{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:1rem;overflow-x:auto;font-size:.9rem}
+.warn{background:var(--warn);border:1px solid var(--warnl);border-radius:14px;padding:1rem 1.25rem}
+footer{margin:4rem 0 2rem;color:var(--mut);font-size:.9rem;border-top:1px solid var(--line);padding-top:1.25rem}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <h1>Linux setup and fixes for the Samsung Galaxy TabPro S</h1>
+  <p class="lead">Pick the fixes you want, in a light, touch-friendly window. Every fix can be undone. A guided
+  wizard walks a fresh Fedora install through everything else that makes the tablet pleasant to use.</p>
+  <div class="btns">
+    <a class="btn main" href="https://github.com/b-kailash/tabify-GalaxyTPS/releases/latest">Download the latest release</a>
+    <a class="btn" href="https://github.com/b-kailash/tabify-GalaxyTPS">View on GitHub</a>
+  </div>
+  <img class="shot" src="screenshots/window-hardware.png" alt="The setup window on a hardware fix step, with the step list on the right">
+</header>
+
+<h2>What it fixes</h2>
+<div class="grid">
+  <div class="card"><h3>Internal speakers</h3><p>The ALC298 amplifiers are never initialised on Linux, so the speakers are silent. The init sequence is replayed at every boot.</p></div>
+  <div class="card"><h3>Auto-rotate</h3><p>The accelerometer has no driver. A small DKMS module binds it to the kernel's <code>st_accel</code> driver.</p></div>
+  <div class="card"><h3>Wi-Fi firmware</h3><p>Optional pinned, checksummed QCA6174 firmware for the rare case where Wi-Fi fails to start. Backs up what it replaces.</p></div>
+  <div class="card"><h3>Guided setup</h3><p>Safety snapshot, package settings, extra software sources, apps, display, power and more, one focused card per step.</p></div>
+</div>
+
+<h2>How it works</h2>
+<div class="grid">
+  <div class="card"><h3>One step at a time</h3><p>Each step explains itself, offers Preview, Apply or Skip, and shows what it did.</p></div>
+  <div class="card"><h3>Undoable</h3><p>Steps with a revert script show a Revert button. Progress is remembered between runs.</p></div>
+  <div class="card"><h3>Window, text or CLI</h3><p>The same steps run from the window, a text menu or the command line.</p></div>
+  <div class="card"><h3>Light and dark</h3><p>Follows the system style, rounded, with a step list that folds away on narrow screens.</p></div>
+</div>
+
+<div class="shots" style="margin-top:2rem">
+  <img src="screenshots/window-step.png" alt="A step card with Skip, Preview and Apply buttons" loading="lazy">
+  <img src="screenshots/window-options.png" alt="A step with options" loading="lazy">
+  <img src="screenshots/window-all-set.png" alt="The All set page for returning users" loading="lazy">
+</div>
+
+<h2>Install</h2>
+<p>Download <code>tabify-GalaxyTPS.tar.gz</code> from the release page. No clone of the repository is needed.</p>
+<pre>tar xzf tabify-GalaxyTPS.tar.gz &amp;&amp; cd tabify-GalaxyTPS
+sudo ./install.sh --system    # recommended: root-owned copy, because steps run as root
+./install.sh                  # or for this user only
+./install.sh --uninstall</pre>
+<p>It adds a "Galaxy TabPro S setup" entry to the app grid and a <code>tabify-GalaxyTPS</code> command.</p>
+<p><strong>Distributions:</strong> Fedora only for now. Ubuntu support is to come.</p>
+
+<h2>Read this first</h2>
+<div class="warn">
+  <p style="margin:0"><strong>Use at your own risk.</strong> These fixes write to hardware registers, install kernel
+  modules and change boot and system configuration. There is no warranty. Back up your data and keep a live USB
+  to hand. Only the Galaxy TabPro S LTE (SM-W707) on Fedora 45 has been tested. This project is not affiliated with
+  or endorsed by Samsung.</p>
+</div>
+
+<h2>More</h2>
+<ul>
+  <li><a href="https://github.com/b-kailash/tabify-GalaxyTPS/blob/main/docs/WIZARD.md">The setup wizard, step by step</a></li>
+  <li><a href="https://github.com/b-kailash/tabify-GalaxyTPS/blob/main/docs/KNOWN-LIMITATIONS.md">Known limitations</a> (OLED brightness, LTE modem, cameras)</li>
+  <li><a href="https://github.com/b-kailash/tabify-GalaxyTPS/blob/main/UPSTREAM.md">Credits</a>: built on <a href="https://github.com/infernix/samsung_tabpro_s">infernix/samsung_tabpro_s</a></li>
+</ul>
+
+<footer>Open source, see the repository for the licence. Screenshots are rendered by the tool itself on a development machine.</footer>
+</div>
+</body>
+</html>
