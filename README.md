@@ -125,6 +125,10 @@ sudo ./install.sh --system    # recommended: root-owned copy in /usr/local, beca
 ./install.sh --uninstall      # add --system with sudo for a system install
 ```
 
+`SHA256SUMS` is published next to the tarball: `sha256sum -c SHA256SUMS` in the download folder shows that the file was not corrupted
+in transit. It does not prove who built it (a tampered release would carry a matching file), so download from the release page of
+this repository only.
+
 > **Distributions:** Fedora only for now (the steps use `dnf`, RPM Fusion and Fedora's kernel tooling).
 > **Ubuntu support is to come.**
 
@@ -142,8 +146,9 @@ Requirements: Python 3. The GUI needs GTK 4 and libadwaita (`python3-gobject`; p
 Fixes install what they need (`dkms`, `kernel-devel`, `gcc`, `iio-sensor-proxy`) with `dnf5` if it is missing.
 
 **Window** — one card per step (hardware fixes are steps like the others) and a step list on the right. Press **Skip**,
-**Preview** or **Apply**; an applied step offers **Revert**. Root steps ask for your password through the standard system
-prompt (usable with the on-screen keyboard).
+**Preview** or **Apply**; an applied step offers **Revert**. Root steps ask for your administrator password once, in a box inside
+the window (meant to work with the on-screen keyboard; not yet confirmed on the tablet); it is handed to `sudo` and never kept. After a step that needs a reboot the card offers
+**Reboot now** or **Reboot later** instead of Apply.
 
 **Text menu** — `./tabify-GalaxyTPS menu`: type numbers to select, `a` to apply, `r` to revert, `d 1` to read the manual page for fix 1.
 

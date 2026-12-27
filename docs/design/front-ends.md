@@ -44,7 +44,8 @@ dependency-free; a test checks that every fix has a page and the wizard page nam
 `wizard --screenshot-dir` (and `gui --screenshot-dir`) build the window, walk through a fixed sequence of pages and render each to a PNG
 with `Gtk.Snapshot`, then quit. This avoids a screen-capture tool and works on Wayland. Rendering races a freshly shown page, so each
 page is retried a few times; even so, an occasional page is missed and the run must be repeated (observed once in four runs). The
-screenshots in the README were produced on the tablet this way.
+screenshots in the README and on the project page were rendered this way on a development machine, not on the tablet, so
+fonts and the exact pixel size can differ there.
 
 ## Accessibility and touch notes
 

@@ -83,3 +83,177 @@ where `run.sh` installs `python3 python3-gobject gtk4 libadwaita xorg-x11-server
 mesa-dri-drivers`, exports `GDK_BACKEND=x11 GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1 NO_AT_BRIDGE=1`, allows the GL noise lines
 (`libEGL`, `MESA`, `glx:`, `zink`) in `ALLOWED` for the container copy only, and runs the tests under
 `xvfb-run -a dbus-run-session --`. Use Fedora 39 (libadwaita 1.4.8) and 40 (1.5).
+
+## Root rights (sudo) tests
+
+`tests/test_elevate.py` (no display) and the `gated(...)` window tests use a **fake `sudo` and `systemctl`** (`tests/fakesudo.py`,
+shell scripts first on `PATH`). The fake models `-n -v`, `-n -l env`, `-S -p '' -v` (one password line on stdin), a timestamp keyed to
+the parent process, a wrong-password tally with a lockout (`deny`), a command-restricted rule, an unknown message, a hung prime, a
+prime that leaves no timestamp, and running a command after `-n`; it exits 99 and writes a `leak` file if the password appears in its
+argv or environment, and the tests assert that file stays empty (the fake's own loud failure is the reliable check; the window tests also search
+the saved state, the step log, the subtitle, stdout and stderr for the password; nothing samples `/proc`). It does **not** model sudoers parsing, `requiretty`/`use_pty`/`visiblepw`, a real PAM stack or sudo-rs wording.
+
+`tools/sudo-matrix.sh` measures the real thing (Fedora container, sudo 1.9.17p2, run as root in a throwaway container). Results:
+
+```
+sudo: Sudo version 1.9.17p2
+== default wheel rule
+  -- sudo in its own session (start_new_session=True)
+  check (sudo -n -v)           exit 1   sudo: a password is required
+  prime (sudo -S -v)           exit 0   We trust you have received the usual lecture from the local System|Administrator. It usually boils down to these three things:
+  check (sudo -n -v)           exit 1   sudo: a password is required
+  sudo -n -l env               exit 1   sudo: a password is required
+  step env (sudo -n env)       exit 1   sudo: a password is required
+  -- sudo in its own process group (process_group=0; what elevate.py uses)
+  check (sudo -n -v)           exit 1   sudo: a password is required
+  prime (sudo -S -v)           exit 0   
+  check (sudo -n -v)           exit 0   
+  sudo -n -l env               exit 0   /usr/sbin/env
+  step env (sudo -n env)       exit 0   1 tabtest
+  -- sudo in the caller's process group and session
+  check (sudo -n -v)           exit 1   sudo: a password is required
+  prime (sudo -S -v)           exit 0   
+  check (sudo -n -v)           exit 0   
+  sudo -n -l env               exit 0   /usr/sbin/env
+  step env (sudo -n env)       exit 0   1 tabtest
+== timestamp_timeout=0
+  -- sudo in its own session (start_new_session=True)
+  check (sudo -n -v)           exit 1   sudo: a password is required
+  prime (sudo -S -v)           exit 0   
+  check (sudo -n -v)           exit 1   sudo: a password is required
+  sudo -n -l env               exit 1   sudo: a password is required
+  step env (sudo -n env)       exit 1   sudo: a password is required
+  -- sudo in its own process group (process_group=0; what elevate.py uses)
+  check (sudo -n -v)           exit 1   sudo: a password is required
+  prime (sudo -S -v)           exit 0   
+  check (sudo -n -v)           exit 1   sudo: a password is required
+  sudo -n -l env               exit 1   sudo: a password is required
+  step env (sudo -n env)       exit 1   sudo: a password is required
+  -- sudo in the caller's process group and session
+  check (sudo -n -v)           exit 1   sudo: a password is required
+  prime (sudo -S -v)           exit 0   
+  check (sudo -n -v)           exit 1   sudo: a password is required
+  sudo -n -l env               exit 1   sudo: a password is required
+  step env (sudo -n env)       exit 1   sudo: a password is required
+== requiretty
+  -- sudo in its own session (start_new_session=True)
+  check (sudo -n -v)           exit 1   sudo: sorry, you must have a tty to run sudo
+  prime (sudo -S -v)           exit 1   sudo: sorry, you must have a tty to run sudo
+  check (sudo -n -v)           exit 1   sudo: sorry, you must have a tty to run sudo
+  sudo -n -l env               exit 1   sudo: sorry, you must have a tty to run sudo
+  step env (sudo -n env)       exit 1   sudo: sorry, you must have a tty to run sudo
+  -- sudo in its own process group (process_group=0; what elevate.py uses)
+  check (sudo -n -v)           exit 1   sudo: sorry, you must have a tty to run sudo
+  prime (sudo -S -v)           exit 1   sudo: sorry, you must have a tty to run sudo
+  check (sudo -n -v)           exit 1   sudo: sorry, you must have a tty to run sudo
+  sudo -n -l env               exit 1   sudo: sorry, you must have a tty to run sudo
+  step env (sudo -n env)       exit 1   sudo: sorry, you must have a tty to run sudo
+  -- sudo in the caller's process group and session
+  check (sudo -n -v)           exit 1   sudo: sorry, you must have a tty to run sudo
+  prime (sudo -S -v)           exit 1   sudo: sorry, you must have a tty to run sudo
+  check (sudo -n -v)           exit 1   sudo: sorry, you must have a tty to run sudo
+  sudo -n -l env               exit 1   sudo: sorry, you must have a tty to run sudo
+  step env (sudo -n env)       exit 1   sudo: sorry, you must have a tty to run sudo
+== use_pty
+  -- sudo in its own session (start_new_session=True)
+  check (sudo -n -v)           exit 1   sudo: a password is required
+  prime (sudo -S -v)           exit 0   
+  check (sudo -n -v)           exit 1   sudo: a password is required
+  sudo -n -l env               exit 1   sudo: a password is required
+  step env (sudo -n env)       exit 1   sudo: a password is required
+  -- sudo in its own process group (process_group=0; what elevate.py uses)
+  check (sudo -n -v)           exit 1   sudo: a password is required
+  prime (sudo -S -v)           exit 0   
+  check (sudo -n -v)           exit 0   
+  sudo -n -l env               exit 0   /usr/sbin/env
+  step env (sudo -n env)       exit 0   1 tabtest
+  -- sudo in the caller's process group and session
+  check (sudo -n -v)           exit 1   sudo: a password is required
+  prime (sudo -S -v)           exit 0   
+  check (sudo -n -v)           exit 0   
+  sudo -n -l env               exit 0   /usr/sbin/env
+  step env (sudo -n env)       exit 0   1 tabtest
+== !visiblepw
+  -- sudo in its own session (start_new_session=True)
+  check (sudo -n -v)           exit 1   sudo: a password is required
+  prime (sudo -S -v)           exit 0   
+  check (sudo -n -v)           exit 1   sudo: a password is required
+  sudo -n -l env               exit 1   sudo: a password is required
+  step env (sudo -n env)       exit 1   sudo: a password is required
+  -- sudo in its own process group (process_group=0; what elevate.py uses)
+  check (sudo -n -v)           exit 1   sudo: a password is required
+  prime (sudo -S -v)           exit 0   
+  check (sudo -n -v)           exit 0   
+  sudo -n -l env               exit 0   /usr/sbin/env
+  step env (sudo -n env)       exit 0   1 tabtest
+  -- sudo in the caller's process group and session
+  check (sudo -n -v)           exit 1   sudo: a password is required
+  prime (sudo -S -v)           exit 0   
+  check (sudo -n -v)           exit 0   
+  sudo -n -l env               exit 0   /usr/sbin/env
+  step env (sudo -n env)       exit 0   1 tabtest
+== timestamp_type=global
+  -- sudo in its own session (start_new_session=True)
+  check (sudo -n -v)           exit 1   sudo: a password is required
+  prime (sudo -S -v)           exit 0   
+  check (sudo -n -v)           exit 0   
+  sudo -n -l env               exit 0   /usr/sbin/env
+  step env (sudo -n env)       exit 0   1 tabtest
+  -- sudo in its own process group (process_group=0; what elevate.py uses)
+  check (sudo -n -v)           exit 1   sudo: a password is required
+  prime (sudo -S -v)           exit 0   
+  check (sudo -n -v)           exit 0   
+  sudo -n -l env               exit 0   /usr/sbin/env
+  step env (sudo -n env)       exit 0   1 tabtest
+  -- sudo in the caller's process group and session
+  check (sudo -n -v)           exit 1   sudo: a password is required
+  prime (sudo -S -v)           exit 0   
+  check (sudo -n -v)           exit 0   
+  sudo -n -l env               exit 0   /usr/sbin/env
+  step env (sudo -n env)       exit 0   1 tabtest
+== NOPASSWD limited to one command (no wheel)
+  -- sudo in its own session (start_new_session=True)
+  check (sudo -n -v)           exit 0   
+  sudo -n -l env               exit 1   
+  prime (sudo -S -v)           exit 0   
+  step env (sudo -n env)       exit 1   sudo: a password is required
+  -- sudo in its own process group (process_group=0; what elevate.py uses)
+  check (sudo -n -v)           exit 0   
+  sudo -n -l env               exit 1   
+  prime (sudo -S -v)           exit 0   
+  step env (sudo -n env)       exit 1   sudo: a password is required
+  -- sudo in the caller's process group and session
+  check (sudo -n -v)           exit 0   
+  sudo -n -l env               exit 1   
+  prime (sudo -S -v)           exit 0   
+  step env (sudo -n env)       exit 1   sudo: a password is required
+== user outside sudoers
+  -- sudo in its own session (start_new_session=True)
+  check (sudo -n -v)           exit 1   Sorry, user tabtest may not run sudo on 50186dc0d047.
+  prime (sudo -S -v)           exit 1   Sorry, user tabtest may not run sudo on 50186dc0d047.
+  -- sudo in its own process group (process_group=0; what elevate.py uses)
+  check (sudo -n -v)           exit 1   Sorry, user tabtest may not run sudo on 50186dc0d047.
+  prime (sudo -S -v)           exit 1   Sorry, user tabtest may not run sudo on 50186dc0d047.
+  -- sudo in the caller's process group and session
+  check (sudo -n -v)           exit 1   Sorry, user tabtest may not run sudo on 50186dc0d047.
+  prime (sudo -S -v)           exit 1   Sorry, user tabtest may not run sudo on 50186dc0d047.
+== pam_faillock (deny=3 is Fedora's default when faillock is enabled): wrong passwords, then the tally
+  prime, wrong password        exit 1   Sorry, try again.|
+  prime, wrong password        exit 1   Sorry, try again.|
+  prime, wrong password        exit 1   Sorry, try again.|
+  prime, wrong password        exit 1   Sorry, try again.|
+  prime (sudo -S -v)           exit 0   
+    faillock tally after the run:
+      tabtest:
+      When                Type  Source                                           Valid
+(done; the throwaway user tabtest and its home are left in this container)
+EXIT 0
+```
+
+What this settled: with the default rule the timestamp is found only when sudo runs in the **same session** as the prime, so
+`elevate.py` uses its own process group but no new session; `timestamp_timeout=0` and `requiretty` leave the window with an
+`unusable` message that carries sudo's text; a `NOPASSWD` rule for one command passes `sudo -n -v` but fails `sudo -n -l env`
+(why `check()` runs both); a user outside sudoers gets "may not run sudo". `[⚠️ UNVERIFIED]` Fedora 45 on the tablet itself, and
+`pam_faillock`: the container's PAM stack recorded no tally (the empty tally block above is the result as it came), so the lockout count
+(and that one wrong prime adds exactly one entry) still needs the tablet or a VM. `[⚠️ UNVERIFIED]` that the `gjsosk` keyboard types into the dialog and that plain
+`systemctl reboot --no-ask-password` is allowed on the tablet: both are checked with the owner on the tablet.

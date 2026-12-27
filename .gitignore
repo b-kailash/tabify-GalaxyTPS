@@ -2,3 +2,4 @@ __pycache__/
 *.pyc
 
 egm_lite_*.md
+dist/

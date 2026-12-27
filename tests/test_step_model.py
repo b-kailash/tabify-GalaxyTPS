@@ -2,6 +2,7 @@
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from types import SimpleNamespace
 
@@ -124,6 +125,99 @@ class PositionTests(unittest.TestCase):
 
     def test_unknown_step(self):
         self.assertIsNone(sm.position(steps("a"), {}, "zzz"))
+
+
+class BootIdTests(unittest.TestCase):
+    def test_a_nonexistent_path_is_none_and_a_file_is_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(sm.read_boot_id(os.path.join(tmp, "nope")))
+            path = os.path.join(tmp, "boot_id")
+            with open(path, "w") as fh:
+                fh.write("abc-123\n")
+            self.assertEqual(sm.read_boot_id(path), "abc-123")
+            with open(path, "w") as fh:
+                fh.write("\n")
+            self.assertIsNone(sm.read_boot_id(path))
+
+
+class PendingFromStateTests(unittest.TestCase):
+    IDS = {"a", "b"}
+
+    def test_keeps_only_this_boot_and_known_steps(self):
+        state = {"reboot_pending": {"a": "boot1", "b": "boot0", "zzz": "boot1", "c": 5}}
+        self.assertEqual(sm.pending_from_state(state, self.IDS, "boot1"), {"a"})
+        self.assertEqual(state["reboot_pending"], {"a": "boot1"})            # cleaned in place
+
+    def test_bad_markers_and_an_unreadable_boot_id_give_nothing(self):
+        for bad in ("text", ["a"], {"a": 5}, None, 7):
+            state = {"reboot_pending": bad}
+            self.assertEqual(sm.pending_from_state(state, self.IDS, "boot1"), set(), bad)
+            self.assertNotIn("reboot_pending", state)
+        state = {"reboot_pending": {"a": "boot1"}}
+        self.assertEqual(sm.pending_from_state(state, self.IDS, None), set())
+        self.assertNotIn("reboot_pending", state)
+        self.assertEqual(sm.pending_from_state({}, self.IDS, "boot1"), set())
+        self.assertEqual(sm.pending_from_state("x", self.IDS, "boot1"), set())
+
+
+class ResumeSkipsPendingTests(unittest.TestCase):
+    def test_a_pending_step_is_skipped_before_and_after_detection(self):
+        st = steps("a", "b", "c")
+        self.assertEqual(sm.resume_index(st, {}, {}, saved_done={"a"}, reboot={"b"}), 2)           # before detection
+        detected = {"a": "applied", "b": "not applied", "c": "not applied"}
+        self.assertEqual(sm.resume_index(st, detected, {}, saved_done={"a"}, reboot={"b"}), 2)     # after detection
+        self.assertEqual(sm.resume_index(st, detected, {}, saved_done={"a"}), 1)                   # without the marker it stops on b
+
+
+class KernelAfterBootTests(unittest.TestCase):
+    def runner(self, rc, out):
+        return lambda cmd: (rc, out)
+
+    def test_install_times_parse(self):
+        self.assertEqual(sm.kernel_install_times(self.runner(0, "100\n200\n300\n")), [100, 200, 300])
+
+    def test_unknown_answers_are_none(self):
+        for rc, out in ((1, "package kernel-core is not installed\n"), (0, ""), (0, "\n"), (0, "100\nabc\n"), (0, "1e5\n")):
+            self.assertIsNone(sm.kernel_install_times(self.runner(rc, out)), (rc, out))
+
+    def test_a_missing_or_failing_runner_is_none(self):
+        def missing(cmd):
+            raise FileNotFoundError("rpm")
+
+        def hangs(cmd):
+            raise subprocess.TimeoutExpired(cmd, 10)
+        self.assertIsNone(sm.kernel_install_times(missing))
+        self.assertIsNone(sm.kernel_install_times(hangs))
+
+    def test_the_rule(self):
+        self.assertFalse(sm.kernel_after_boot([100, 200, 300], 500))        # older kernels are kept next to the running one
+        self.assertTrue(sm.kernel_after_boot([100, 600], 500))
+        self.assertFalse(sm.kernel_after_boot([500], 500))                  # installed at the boot second counts as before
+        self.assertTrue(sm.kernel_after_boot([501], 500))
+        self.assertIsNone(sm.kernel_after_boot(None, 500))
+        self.assertIsNone(sm.kernel_after_boot([], 500))
+        self.assertIsNone(sm.kernel_after_boot([100], None))
+
+    def test_boot_time_is_now_minus_uptime(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "uptime")
+            with open(path, "w") as fh:
+                fh.write("120.50 400.00\n")
+            self.assertEqual(sm.boot_time(path, now=1000), 879.5)
+            self.assertIsNone(sm.boot_time(os.path.join(tmp, "nope"), now=1000))
+            with open(path, "w") as fh:
+                fh.write("garbage\n")
+            self.assertIsNone(sm.boot_time(path, now=1000))
+
+
+class TextWizardNeverMarksTests(unittest.TestCase):
+    def test_only_the_window_and_the_model_know_the_reboot_marker(self):
+        # The text wizard has no reboot card; if it ever starts to write the marker this test says where to look.
+        for name in ("wizard.py", "tabify-GalaxyTPS", "core.py"):
+            path = os.path.join(ROOT, name)
+            if os.path.exists(path):
+                with open(path, encoding="utf-8") as fh:
+                    self.assertNotIn("reboot_pending", fh.read(), name)
 
 
 class NoGtkTests(unittest.TestCase):

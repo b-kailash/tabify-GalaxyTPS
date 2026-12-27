@@ -81,3 +81,7 @@ window (`ui_window.py`): a card per step, a step list on the right, large rows, 
 *Given up:* the fix window's pending-changes summary; one fix is undone by opening its step and pressing Revert, and `apply`, `revert`
 and `list` cover scripts. `gui` opens the same window on the first hardware step. The look is the owner's call and may need spacing
 and colour rounds. Details: [ui-redesign.md](ui-redesign.md).
+
+**26. The window asks for the password itself and uses `sudo`.** *Why:* the polkit dialog of GNOME Shell cannot take input from the on-screen keyboard, so a tablet with no keyboard could not authenticate. *How:* a dialog in the window, `sudo -S -v` once, `sudo -n` for every step, two wrong passwords per window at most, lifted after 10 minutes (Fedora locks after three, for about 10 minutes: both `[⚠️ UNVERIFIED]` on the tablet), sudo in its own process group but not its own session (measured). *Given up:* polkit's remembered authorisation and its lock-screen integration; without `sudo` installed the window still uses `pkexec`. See [ui-redesign.md](ui-redesign.md).
+
+**27. A step that needs a reboot offers Reboot now or Reboot later.** *Why:* detection still says "not applied" until the restart, so Apply stayed on a finished step. The pending set is saved with the boot id; `system-update` only counts when a kernel package was installed after this boot started (its install time from `rpm`, recorded when the step finishes); an unknown answer counts as needed.

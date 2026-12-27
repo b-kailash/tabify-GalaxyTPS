@@ -14,6 +14,9 @@ Rules
   * The resume point is the first step that is not done, not applicable and not skipped. A reverted or failed step
     is not done, so resume stops on it. "reverted" (this session) shows as not applied.
 """
+import os
+import subprocess
+import time
 from dataclasses import dataclass
 
 CHECKING, DONE, NOT_APPLIED, NOT_APPLICABLE = "checking", "done", "not applied", "not applicable"
@@ -91,11 +94,14 @@ def rows(steps, detected, results, reboot):
     return out
 
 
-def resume_index(steps, detected, results, saved_done=()):
+def resume_index(steps, detected, results, saved_done=(), reboot=()):
     """Index of the first step still to do, or None when nothing is left.
 
-    Before a step's detection has finished, the saved progress stands in for it."""
+    Before a step's detection has finished, the saved progress stands in for it. A step waiting for a reboot is
+    passed over (detection still reads "not applied" until the machine restarts)."""
     for i, s in enumerate(steps):
+        if s.id in reboot:
+            continue
         seen = detected.get(s.id)
         if seen is None:
             if s.id in saved_done or results.get(s.id) in ("done", "skipped"):
@@ -128,3 +134,72 @@ def position(steps, detected, step_id):
         if s.id == step_id:
             return n
     return None
+
+
+# ---- reboot bookkeeping (no GTK, so it is tested without a display) --------------------------------------
+BOOT_ID_PATH = "/proc/sys/kernel/random/boot_id"
+UPTIME_PATH = "/proc/uptime"
+
+
+def read_boot_id(path=None):
+    """This boot's id, or None when it cannot be read (then no reboot marker is kept)."""
+    try:
+        with open(path or BOOT_ID_PATH, encoding="ascii") as fh:
+            text = fh.read().strip()
+    except (OSError, ValueError):
+        return None
+    return text or None
+
+
+def pending_from_state(state, step_ids, boot_id):
+    """The step ids whose reboot is still pending, from state["reboot_pending"] {step id: boot id}.
+
+    Entries of an earlier boot, unknown step ids, non-string values and a non-dict marker are dropped; an unreadable
+    boot id drops everything. The state is cleaned in place so the next save no longer carries them."""
+    raw = state.get("reboot_pending") if isinstance(state, dict) else None
+    keep = {}
+    if boot_id and isinstance(raw, dict):
+        keep = {k: v for k, v in raw.items() if isinstance(k, str) and k in step_ids and isinstance(v, str) and v == boot_id}
+    if isinstance(state, dict):
+        if keep:
+            state["reboot_pending"] = keep
+        else:
+            state.pop("reboot_pending", None)
+    return set(keep)
+
+
+def kernel_install_times(runner=None):
+    """Install times (epoch seconds) of every installed kernel-core package, or None when rpm cannot say.
+
+    `runner(cmd)` returns (returncode, stdout) and is replaced in tests; the default runs rpm in the C locale with a
+    10 s timeout. No version sort and no comparison with the running kernel: Fedora keeps several kernels."""
+    cmd = ["rpm", "-q", "kernel-core", "--qf", "%{INSTALLTIME}\\n"]
+    try:
+        if runner:
+            rc, out = runner(cmd)
+        else:
+            done = subprocess.run(cmd, capture_output=True, text=True, timeout=10, env=dict(os.environ, LC_ALL="C"), check=False)
+            rc, out = done.returncode, done.stdout
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    lines = [ln.strip() for ln in (out or "").splitlines() if ln.strip()]
+    if rc != 0 or not lines or not all(ln.isdigit() for ln in lines):
+        return None
+    return [int(ln) for ln in lines]
+
+
+def boot_time(path=None, now=None):
+    """When this boot started (epoch seconds): now minus the first field of /proc/uptime, or None."""
+    try:
+        with open(path or UPTIME_PATH, encoding="ascii") as fh:
+            up = float(fh.read().split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+    return (time.time() if now is None else now) - up
+
+
+def kernel_after_boot(times, boot):
+    """True when a kernel was installed after this boot started, False when none was, None when unknown."""
+    if not times or boot is None:
+        return None
+    return any(t > boot for t in times)

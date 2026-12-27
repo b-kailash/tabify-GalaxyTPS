@@ -8,13 +8,15 @@ main loop with GLib.idle_add.
 """
 import os
 import subprocess
+import sys
 import threading
 import time
 
+import elevate
 import step_model
 import wizard
 from detect_pool import DetectPool
-from dialogs import ask_dialog
+from dialogs import ask_dialog, password_dialog
 from textutil import esc
 
 APP_ID = "io.github.tabify_GalaxyTPS"
@@ -22,8 +24,46 @@ APP_ID = "io.github.tabify_GalaxyTPS"
 # Seams for the tests: replace these (the window looks them up when it needs them).
 run_step_hook = None                       # same signature as wizard.run_step
 reboot_command = ["systemctl", "reboot"]
-REBOOT_TIMEOUT = 120                       # seconds, covers the polkit password prompt; tests shorten it
+REBOOT_TIMEOUT = 120                       # seconds, for the reboot command itself (not for typing a password); tests shorten it
 quit_hook = None                           # tests replace this; the default quits the application
+gate_enabled = None                        # None: ask for sudo rights before a root step unless run_step_hook replaces the run
+boot_id_hook = None                        # returns this boot's id (tests)
+install_times_hook = None                  # returns the install times of the kernel packages, or None (tests)
+boot_time_hook = None                      # returns when this boot started (tests)
+now_hook = None                            # returns a monotonic time in seconds (tests)
+MAX_WRONG_PASSWORDS = 2                    # pam_faillock locks after 3; stay below it, for the whole window
+LOCK_SECONDS = 600                         # the window offers the password dialog again this long after it stopped offering it
+
+
+def current_boot_id():
+    return (boot_id_hook or step_model.read_boot_id)()
+
+
+def now():
+    return (now_hook or time.monotonic)()
+
+
+def kernel_after_boot():
+    """True: a kernel was installed after this boot started; False: none; None: unknown (counts as needed).
+    Runs rpm, so only call it from a worker thread."""
+    try:
+        times = (install_times_hook or step_model.kernel_install_times)()
+        boot = (boot_time_hook or step_model.boot_time)()
+        return step_model.kernel_after_boot(times, boot)
+    except Exception:                                  # noqa: BLE001  never let the check stop a step from finishing
+        return None
+
+
+def is_dry_run(step, preview):
+    """Only a hardware fix is really dry-run by a preview; any other step's script runs for real with TABPRO_DRY_RUN=1
+    (wizard.run_step), so it needs the same root rights as an apply."""
+    return bool(preview) and step.kind == "fix"
+
+
+def gate_on():
+    """Whether the window must make sure sudo works before a root step or the reboot."""
+    on = gate_enabled if gate_enabled is not None else run_step_hook is None
+    return bool(on) and os.geteuid() != 0 and isinstance(elevate.elevator(), list)
 
 CSS = """
 @define-color accent_bg_color #1c7c8c;
@@ -88,7 +128,12 @@ def build_window_class():
             self.left_out = list(getattr(args, "left_out", []) or [])
             self.values = {s.id: wizard.clean_values(s, wizard.saved_options(state, s.id)) for s in steps}
             self.saved_done = step_model.saved_done_ids(state)
-            self.detected, self.results, self.reboot = {}, {}, set()
+            self.detected, self.results = {}, {}
+            self.reboot = step_model.pending_from_state(state, {s.id for s in steps}, current_boot_id())   # survives a relaunch, not a reboot
+            self.new_kernel = False                       # a system-update of this window installed a kernel after this boot started
+            self.wrong_passwords, self.locked_at, self.authing, self.auth_id = 0, None, False, 0
+            self.password_entry = None
+            self.close_dialog_open = False
             self.relogin = False
             self.logs = {}
             self.preset = "recommended"
@@ -99,7 +144,7 @@ def build_window_class():
             self.warn_dialog = None
             self.rebooting = False
             self.held = False
-            self.lock_widgets, self.action_buttons = [], []
+            self.lock_widgets, self.action_buttons, self.page_locks = [], [], []
             self.close_confirmed = False
             self.pool = DetectPool(self._detect, lambda key, status, error: GLib.idle_add(self.on_detected, key, status, error),
                                    on_idle=lambda: GLib.idle_add(self.on_detect_idle))
@@ -224,9 +269,9 @@ def build_window_class():
             if dlg is None:
                 return False
             dlg.emit("response", response_id)           # the handler in ask() clears warn_dialog
-            self.warn_dialog = None
-            if not hasattr(Adw, "AlertDialog"):         # the pre-1.5 dialog fallback does not close itself on a hand-made response
-                dlg.close()
+            if self.warn_dialog is dlg:                 # (a handler may have opened the next dialog already)
+                self.warn_dialog = None
+            (getattr(dlg, "force_close", None) or dlg.close)()      # a hand-made response does not close the dialog by itself
             return True
 
         def request_close(self):
@@ -271,7 +316,7 @@ def build_window_class():
             return (self.preset == "recommended" and step.recommended) or (self.preset == "minimal" and step.minimal)
 
         def resume_step(self):
-            i = step_model.resume_index(self.steps, self.detected, self.results, self.saved_done)
+            i = step_model.resume_index(self.steps, self.detected, self.results, self.saved_done, self.reboot)
             return None if i is None else self.steps[i]
 
         # ---- page chrome -----------------------------------------------------------------------
@@ -318,8 +363,10 @@ def build_window_class():
                 self.spinner.set_spinning(self.busy)
 
         def set_page(self, page_id, widget, actions):
+            """Show a page. Widgets the page builder put in `page_locks` (options, the Manual button) lock while busy."""
             self.current_step_id = page_id
-            self.lock_widgets, self.action_buttons = [], []
+            self.lock_widgets, self.action_buttons = self.page_locks, []
+            self.page_locks = []
             clamp = Adw.Clamp(maximum_size=640, tightening_threshold=480, margin_start=12, margin_end=12)
             clamp.set_child(widget)
             self.scroller.set_child(clamp)
@@ -412,8 +459,12 @@ def build_window_class():
                 box.append(label("Everything is applied. Open any step in the list to re-apply or undo it.", ["step-summary"]))
             else:
                 box.append(label(f"{done} of {total} steps are in place. Next up: {nxt.title}.", ["step-summary"]))
+            if self.reboot:
+                box.append(label("Reboot to finish: a step changed something that needs a restart.", ["reboot-note"]))
             box.append(label("The list on the right shows every step; tap one to open it.", ["dim-label"]))
             actions = []
+            if self.reboot:
+                actions.append(("Reboot now", self.reboot_now, "suggested-action", True))
             if nxt is not None:
                 actions.append(("Continue", lambda: self.show_step(self.resume_step() or self.steps[0]), "suggested-action", True))
             self.set_page("all-set", box, actions)
@@ -441,23 +492,30 @@ def build_window_class():
 
         def show_step(self, step):
             self.opened_a_step = True
+            self.page_locks = []
             status = self.detected.get(step.id)
             key = step_model.step_key(step.id, self.detected, self.results, self.reboot)
             usable = status in ("applied", "not applied") and (self.hw_ok or step.kind != "fix" or self.args.force)
             box = self.card()
-            if self.left_out and self.start_page == "hardware" and step.id == self.first_hardware_id():
+            if self.left_out and self.start_page == "hardware" and step.id == (self.first_hardware_id() or self.steps[0].id):
                 box.append(label("This is not a Galaxy TabPro S: other hardware steps were left out.", ["reboot-note"]))
             box.append(label(step.title, ["step-title"]))
             box.append(label(step.summary, ["step-summary"]))
             note = step_model.LABELS[key] + ("  (reboot needed afterwards)" if step.reboot and key != step_model.NEEDS_REBOOT else "")
+            if key == step_model.NEEDS_REBOOT:
+                note = {wizard.DONE: "Applied. Reboot to finish.", "reverted": "Reverted. Reboot to finish.",
+                        wizard.FAILED: "Failed (see the log). The reboot is still needed for the earlier change."
+                        }.get(self.results.get(step.id), "Reboot to finish.")
             status_row = Gtk.Box(spacing=8)
             status_row.append(Gtk.Image(icon_name=step_model.ICONS[key]))
             status_row.append(label(note, ["dim-label"]))
             self.spinner = Gtk.Spinner(visible=False)
             status_row.append(self.spinner)
             box.append(status_row)
-            if step.id in self.reboot:
-                box.append(label("Reboot to finish this step.", ["reboot-note"]))
+            if step.id == "system-update" and step.id in self.reboot and self.new_kernel:
+                box.append(label("A new kernel was installed. Rebooting before the hardware fixes is safest.", ["reboot-note"]))
+            elif self.kernel_unbooted() and step.phase == wizard.HARDWARE_PHASE:
+                box.append(label("A new kernel was installed but not started yet. Rebooting before this fix is safest.", ["reboot-note"]))
             if step.options:
                 box.append(self.options_group(step))
             more = Adw.PreferencesGroup()
@@ -465,7 +523,7 @@ def build_window_class():
             ex.add_row(Adw.ActionRow(title=esc(step.description or step.summary), title_lines=0))
             manual = Gtk.Button(label="Manual page", valign=Gtk.Align.CENTER)
             manual.connect("clicked", lambda _b, st=step: self.show_manual(st))
-            self.lock_widgets.append(manual)
+            self.page_locks.append(manual)
             mrow = Adw.ActionRow(title="Documentation")
             mrow.add_suffix(manual)
             ex.add_row(mrow)
@@ -485,7 +543,20 @@ def build_window_class():
             #   checking -> Next, insensitive      error -> Check again, Skip, Next      n/a or gated off -> Next
             #   applied -> Next, Revert (if it has a revert script), Run again (oneshot or options)
             #   not applied -> Skip, Preview, Apply
-            if status is None:
+            #   waiting for a reboot (any detection except n/a and error) -> Reboot now, Reboot later (or Continue without
+            #   rebooting after a new kernel), Revert (if it has a revert script), Run again (oneshot or options), and
+            #   Apply again when the last run failed and there is no Run again
+            pending = step.id in self.reboot and status in (None, "applied", "not applied")
+            if pending:
+                actions.append(("Reboot now", self.reboot_now, "suggested-action", True))
+                actions.append(("Continue without rebooting" if self.kernel_unbooted() else "Reboot later", nxt, None, True))
+                if self.has_script(step, "revert"):
+                    actions.append(("Revert", lambda st=step: self.confirm_revert(st), "destructive-action", True))
+                if step.oneshot or step.options:
+                    actions.append(("Run again", lambda st=step: self.run_with_risk(st, False), None, True))
+                elif self.results.get(step.id) == wizard.FAILED:
+                    actions.append(("Apply", lambda st=step: self.run_with_risk(st, False), None, True))
+            elif status is None:
                 actions.append(("Next", nxt, "suggested-action", False))
             elif status == "error":
                 actions.append(("Check again", lambda st=step: self.recheck(st), "suggested-action", True))
@@ -504,6 +575,10 @@ def build_window_class():
                 actions.append(("Preview", lambda st=step: self.run_with_risk(st, True, need_risk=False), None, True))
                 actions.append(("Apply", lambda st=step: self.run_with_risk(st, False), "suggested-action" if self.is_suggested(step) else None, True))
             self.set_page(step.id, box, actions)
+
+        def kernel_unbooted(self):
+            """A kernel was installed by this session's update and the tablet has not restarted since."""
+            return self.new_kernel and "system-update" in self.reboot
 
         def first_hardware_id(self):
             return next((s.id for s in self.steps if s.phase == wizard.HARDWARE_PHASE), None)
@@ -530,7 +605,7 @@ def build_window_class():
                         sw.connect("notify::active", lambda _s, _p, st=step, o=opt, m=sw_map, e=ex: self.multi_changed(st, o, m, e))
                         ex.add_row(sw)
                         sw_map[val] = sw
-                        self.lock_widgets.append(sw)
+                        self.page_locks.append(sw)
                     og.add(ex)
                 else:
                     combo = Adw.ComboRow(title=esc(opt.label))
@@ -539,7 +614,7 @@ def build_window_class():
                     combo.set_selected(vals.index(cur) if cur in vals else 0)
                     combo.connect("notify::selected", lambda c, _p, st=step, o=opt, vs=vals: self.values[st.id].__setitem__(o.name, vs[c.get_selected()]))
                     og.add(combo)
-                    self.lock_widgets.append(combo)
+                    self.page_locks.append(combo)
             return og
 
         def multi_changed(self, step, opt, sw_map, expander):
@@ -708,6 +783,140 @@ def build_window_class():
                      [("cancel", "Cancel"), ("go", "Undo")], "cancel", destructive="go", on_response=go)
 
         def run(self, step, action, preview):
+            """A dry-run preview and non-root steps start at once; any other root run first makes sure sudo works
+            (asking once, in this window)."""
+            if self.busy:
+                return
+            if not is_dry_run(step, preview) and step.root and gate_on():
+                self.authorise(lambda: self.start_run(step, action, preview))
+            else:
+                self.start_run(step, action, preview)
+
+        # ---- getting root (Phase 6) -------------------------------------------------------------
+        def auth_live(self, token):
+            return self.authing and token == self.auth_id and not self.pool.closed
+
+        def end_auth(self):
+            self.authing, self.busy = False, False
+            self.apply_busy_state()
+            self.update_chrome()
+
+        def authorise(self, on_ready, on_abort=None):
+            """check() in a worker; ok runs on_ready, a password is asked for in a dialog. Everything in between is busy."""
+            self.busy, self.authing = True, True
+            self.auth_id += 1
+            token = self.auth_id
+            self.title_widget.set_subtitle("Checking permission")
+            self.apply_busy_state()
+
+            def work():
+                try:
+                    res = elevate.check()
+                except Exception:                      # noqa: BLE001  fixed text only: an exception's own text is never shown
+                    res = elevate.Result(elevate.UNUSABLE, elevate.INTERNAL_ERROR)
+                GLib.idle_add(self.auth_checked, token, res, on_ready, on_abort)
+            threading.Thread(target=work, daemon=True).start()
+
+        def auth_stop(self, message, on_abort):
+            """Leave the authorisation with a message; nothing runs."""
+            self.end_auth()
+            self.ask("Cannot get administrator rights", message, [("ok", "OK")], "ok",
+                     on_response=lambda _r: on_abort() if on_abort else None)
+
+        def auth_checked(self, token, res, on_ready, on_abort):
+            if not self.auth_live(token):
+                return False
+            if res.code == elevate.OK:
+                self.end_auth()
+                on_ready()
+            elif res.code == elevate.NEEDS_PASSWORD:
+                if self.locked_at is not None and now() - self.locked_at >= LOCK_SECONDS:
+                    self.wrong_passwords, self.locked_at = 0, None      # the wait is over: offer the dialog again
+                if self.wrong_passwords >= MAX_WRONG_PASSWORDS:
+                    self.auth_stop("Two wrong passwords were already entered. More could lock the account. "
+                                   "Use a terminal, or wait at least 10 minutes and try again.", on_abort)
+                else:
+                    self.ask_password(token, on_ready, on_abort)
+            else:
+                self.auth_refused(res, on_abort)
+            return False
+
+        def lock_out(self):
+            """No more password offers for a while: the counter is at its limit and the time is stamped, so it decays."""
+            self.wrong_passwords, self.locked_at = MAX_WRONG_PASSWORDS, now()
+
+        def auth_refused(self, res, on_abort):
+            if res.text == elevate.INTERNAL_ERROR:
+                self.auth_stop("Something went wrong while checking sudo. Nothing was changed. Run the steps from a terminal instead.",
+                               on_abort)
+            elif res.code == elevate.LOCKED:
+                self.lock_out()
+                self.auth_stop("The account is locked after too many wrong passwords. Wait at least 10 minutes and try again, or use a terminal."
+                               + (f"\n\n{res.text}" if res.text else ""), on_abort)
+            elif res.code == elevate.NOT_ALLOWED:
+                self.auth_stop("This account may not run administrator commands with sudo."
+                               + (f"\n\n{res.text}" if res.text else ""), on_abort)
+            elif res.code == elevate.TIMEOUT:
+                self.auth_stop("sudo did not answer in time. Nothing was changed.", on_abort)
+            else:
+                self.auth_stop("sudo gave an answer this window does not understand. Nothing was changed."
+                               + (f"\n\n{res.text}" if res.text else ""), on_abort)
+
+        def ask_password(self, token, on_ready, on_abort, note=""):
+            body = ("Enter your password to let this step change the system. It is given to sudo once and is not kept."
+                    + (f"\n\n{note}" if note else ""))
+
+            def got(rid, password):
+                self.warn_dialog = None
+                if not self.auth_live(token):
+                    return
+                if rid != "ok":
+                    self.end_auth()
+                    if on_abort:
+                        on_abort()
+                    return
+                if not password:                              # an empty password is never a try
+                    self.ask_password(token, on_ready, on_abort, note)
+                    return
+                self.title_widget.set_subtitle("Checking the password")
+
+                def work():
+                    try:
+                        res = elevate.prime(password)
+                        if res.code == elevate.OK:
+                            after = elevate.check()           # prime ok but sudo still asks: say so, no retry loop
+                            if after.code != elevate.OK:
+                                res = elevate.Result(elevate.UNUSABLE, "sudo accepted the password but still asks for it before each "
+                                                     "command (timestamp_timeout=0, requiretty or !visiblepw in the sudoers "
+                                                     "settings?). " + after.text)
+                    except Exception:                         # noqa: BLE001  fixed text only: it could name a password character
+                        res = elevate.Result(elevate.UNUSABLE, elevate.INTERNAL_ERROR)
+                    GLib.idle_add(self.prime_done, token, res, on_ready, on_abort)
+                threading.Thread(target=work, daemon=True).start()
+            dlg, entry = password_dialog(Adw, Gtk, self, "Administrator password", body, got)
+            self.warn_dialog, self.password_entry = dlg, entry
+
+        def prime_done(self, token, res, on_ready, on_abort):
+            if not self.auth_live(token):
+                return False
+            if res.code == elevate.OK:
+                self.wrong_passwords, self.locked_at = 0, None
+                self.end_auth()
+                on_ready()
+            elif res.code == elevate.WRONG_PASSWORD:
+                self.wrong_passwords += 1
+                if self.wrong_passwords >= MAX_WRONG_PASSWORDS:
+                    self.lock_out()
+                    self.auth_stop("That password was wrong again. No more tries are offered, because repeated wrong "
+                                   "passwords can lock the account. Use a terminal, or wait at least 10 minutes and try again.", on_abort)
+                else:
+                    self.ask_password(token, on_ready, on_abort,
+                                      "That password was wrong. Repeated wrong passwords can lock the account.")
+            else:
+                self.auth_refused(res, on_abort)
+            return False
+
+        def start_run(self, step, action, preview):
             self.busy, self.running_id = True, step.id
             self.log_for(step.id).set_text("")
             self.apply_busy_state()
@@ -731,30 +940,42 @@ def build_window_class():
 
         def worker(self, step, values, action, preview):
             """Runs in a thread: no widget calls here, only GLib.idle_add. finish_run is always posted."""
-            rc = -1
+            rc, expired, kernel, head = -1, False, None, elevate.OutputHead()
             say = lambda text: self.append(step.id, text)    # noqa: E731  (append hands over to the main loop)
+
+            def collect(text):
+                head.add(text)
+                say(text)
             try:
                 say("-- {}: {} --\n".format("preview" if preview else ("applying" if action == "apply" else "undoing"), step.title))
-                rc = (run_step_hook or wizard.run_step)(self.core, step, values, action, preview=preview, elevator="pkexec", on_output=say)
-            except Exception as exc:                          # never leave the window stuck in "busy"
+                elev = elevate.elevator() if gate_on() else "pkexec"
+                rc = (run_step_hook or wizard.run_step)(self.core, step, values, action, preview=preview,
+                                                        elevator=elev or "pkexec", on_output=collect)
+                expired = (isinstance(elev, list) and step.root and not is_dry_run(step, preview)
+                           and elevate.is_expiry(rc, head.text()))
+                if rc == 0 and not expired and not preview and action == "apply" and step.id == "system-update":
+                    kernel = kernel_after_boot()               # rpm runs here, on the worker, never on the UI thread
+            except BaseException as exc:                      # never leave the window stuck in "busy" (a SystemExit in a hook too)
                 say(f"!! unexpected error: {exc}\n")
                 rc = -1
             finally:
-                GLib.idle_add(self.finish_run, step, values, action, preview, rc)
+                GLib.idle_add(self.finish_run, step, values, action, preview, rc, expired, kernel)
 
-        def finish_run(self, step, values, action, preview, rc):
+        def finish_run(self, step, values, action, preview, rc, expired=False, kernel=None):
             """Main loop. Resets busy first. After "Close anyway" (pool closed) only the saved progress is updated:
             a step that finishes later must still be recorded, or the next launch would show the wrong page."""
             self.busy, self.running_id = False, None
             gone = self.pool.closed
             say = (lambda text: None) if gone else (lambda text: self.append(step.id, text))
-            if preview:
+            if expired:
+                say("!! Your authorisation expired before the step started. Nothing was changed. Try again. --\n")
+            elif preview:
                 say("-- preview finished; nothing was changed --\n" if rc == 0 else f"!! preview failed (exit code {rc}) --\n")
             elif action == "apply":
                 self.results[step.id] = wizard.DONE if rc == 0 else wizard.FAILED
                 if rc == 0:
-                    if step.reboot:
-                        self.reboot.add(step.id)
+                    if step.reboot and self.reboot_needed_after_apply(step, kernel):
+                        self.mark_pending(step)
                     self.relogin = self.relogin or step.id == "on-screen-keyboard"
                     self.state.setdefault("steps", {})[step.id] = {"options": values, "time": time.strftime("%Y-%m-%d %H:%M"),
                                                                    "result": wizard.DONE}
@@ -767,7 +988,7 @@ def build_window_class():
                 if rc == 0:
                     self.results[step.id] = "reverted"
                     if step.reboot:
-                        self.reboot.add(step.id)
+                        self.mark_pending(step)
                     self.state.get("steps", {}).pop(step.id, None)
                     self.saved_done.discard(step.id)
                     self.save(gone)
@@ -786,27 +1007,72 @@ def build_window_class():
             self.show_step(step)
             return False
 
+        def reboot_needed_after_apply(self, step, kernel):
+            """Only `system-update` can finish without needing a reboot: no kernel was installed after this boot started
+            (`kernel` is the worker's answer: True, False, or None for unknown, and unknown counts as needed). The answer
+            is recorded here, so the card does not change while it is open."""
+            if step.id != "system-update":
+                return True
+            if kernel:
+                self.new_kernel = True
+            return kernel is not False or self.new_kernel
+
+        def mark_pending(self, step):
+            """This step waits for a reboot: remember it for the session and, with this boot's id, for a relaunch."""
+            self.reboot.add(step.id)
+            boot = current_boot_id()
+            if boot:
+                self.state.setdefault("reboot_pending", {})[step.id] = boot
+
         def save(self, quiet=False):
-            if not wizard.save_state(self.core, self.state) and not quiet:
-                self.toasts.add_toast(Adw.Toast(title="Could not save the wizard's progress"))
+            """quiet is for a window that is already closed (no widget may be touched): the failure goes to stderr then."""
+            if not wizard.save_state(self.core, self.state):
+                if quiet:
+                    print("warning: could not save the wizard's progress after the window was closed", file=sys.stderr)
+                else:
+                    self.toasts.add_toast(Adw.Toast(title="Could not save the wizard's progress"))
 
         def reboot_now(self):
+            """Probe `systemctl reboot --no-ask-password`; only an authorisation failure leads to the sudo dialog and
+            a `sudo -n` retry. `rebooting` stays set for the whole path, so the close and second-launch guards hold."""
             if self.rebooting or self.busy:
                 return
             self.rebooting = True
+            self.save(False)                                    # the marker and progress are on disk first; a failure shows a toast
             self.apply_busy_state()
+            self.run_reboot(False)
+
+        def run_reboot(self, elevated):
+            sudo = elevated and gate_on()
+            cmd = (list(elevate.elevator()) + reboot_command) if sudo else (reboot_command + ([] if elevated else ["--no-ask-password"]))
 
             def work():
-                ok, msg = False, ""
+                ok, msg, text = False, "", ""
                 try:
-                    r = subprocess.run(reboot_command, capture_output=True, text=True, timeout=REBOOT_TIMEOUT, check=False)
+                    r = subprocess.run(cmd, capture_output=True, text=True, timeout=REBOOT_TIMEOUT, check=False,
+                                       env=dict(os.environ, LC_ALL="C", LANGUAGE="C"))
+                    text = ((r.stderr or "") + (r.stdout or "")).strip()
                     ok, msg = r.returncode == 0, (r.stderr or "").strip()
                 except subprocess.TimeoutExpired:
                     msg = "Reboot timed out"
                 except OSError as exc:
                     msg = str(exc)
-                GLib.idle_add(self.reboot_done, ok, msg)
+                GLib.idle_add(self.reboot_tried, ok, msg, text, elevated)
             threading.Thread(target=work, daemon=True).start()
+
+        def reboot_tried(self, ok, msg, text, elevated):
+            if not ok and not elevated and not self.pool.closed and elevate.is_auth_error(text):
+                if gate_on():
+                    self.authorise(lambda: self.run_reboot(True), on_abort=self.reboot_aborted)
+                else:
+                    self.run_reboot(True)                       # no sudo: the plain command, as before (polkit may ask)
+                return False
+            return self.reboot_done(ok, msg)
+
+        def reboot_aborted(self):
+            self.rebooting = False
+            if not self.pool.closed:
+                self.apply_busy_state()
 
         def reboot_done(self, ok, msg):
             self.rebooting = False
@@ -822,6 +1088,11 @@ def build_window_class():
 
         def on_close_request(self, _w):
             """Closing while a root step runs (or a reboot is starting) would leave it unattended."""
+            if self.authing:                                    # nothing has changed yet: stop the prime and close
+                self.auth_id += 1
+                self.authing, self.busy, self.rebooting = False, False, False
+                elevate.cancel()
+                return False
             if not (self.busy or self.rebooting) or self.close_confirmed:
                 return False
             if self.rebooting:
@@ -829,12 +1100,16 @@ def build_window_class():
                 return True
 
             def respond(response):
+                self.close_dialog_open = False
                 if response == "close":
                     self.close_confirmed = True
                     if self.busy and not self.held:
                         self.held = True                      # keep the process alive until finish_run has saved the result
                         self.app.hold()
                     self.close()
+            if self.close_dialog_open:                           # a second close request while the question is showing
+                return True
+            self.close_dialog_open = True
             self.ask("A step is still running",
                      "Closing now leaves the running change unattended. It will carry on in the background "
                      "and you will not see whether it finishes. Wait for it unless you must stop.",
@@ -952,5 +1227,8 @@ def run(core, args, fixes, steps, state, start=None):
             if getattr(args, "only", None) or getattr(args, "skip", None) or getattr(args, "force", False):
                 print("A setup window is already open; its step selection was kept.", flush=True)
             app.activate_action("start-page", GLib.Variant.new_string(start or "welcome"))
+            conn = app.get_dbus_connection()
+            if conn is not None:                           # the request is queued: send it before this process exits
+                conn.flush_sync(None)
             return 0
     return app.run([])

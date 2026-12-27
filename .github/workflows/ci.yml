@@ -18,7 +18,7 @@ jobs:
       - name: Lint Python
         run: ruff check .
       - name: Lint shell
-        run: shellcheck -S warning -x lib/common.sh steps/*/*.sh fixes/*/*.sh
+        run: shellcheck -S warning -x lib/common.sh steps/*/*.sh fixes/*/*.sh install.sh tools/build-release.sh tools/check-tag-on-main.sh tools/sudo-matrix.sh
       - name: Unit tests
         # Window tests skip themselves when there is no display.
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE" && python3 -B -m unittest discover -s tests -v

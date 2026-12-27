@@ -82,8 +82,55 @@ generous white space, large type, flat soft surfaces, thin dividers instead of b
 * Module layout: `step_model.py` (GTK-free: row states, resume point, first run), `ui_window.py` (the window; GTK imported lazily), `wizard.py` (steps, state, text wizard, `cmd_wizard_gui` entry point), `tabify-GalaxyTPS` (`cmd_gui` entry point, docs helpers).
 * First run versus returning is decided from the saved progress file only, at window open (`TABPRO_WIZARD_STATE` overrides its path for tests, never as root); a returning user gets the All set page and resumes at the first step that is not done, not applicable and not skipped.
 * Busy rule: while a step runs the list, Back, Skip, Preview, Apply, Revert, presets, Manual page and Known limitations are disabled; Quit and closing go through the close guard ("Close anyway" keeps the process alive until the step's result is saved).
-* Revert: confirmation, default options, clears the saved entry; Run again for oneshot or option steps. Buttons follow detection only (checking, error with Check again, not applicable, applied, not applied).
+* Revert: confirmation, default options, clears the saved entry; Run again for oneshot or option steps. Buttons follow detection only (checking, error with Check again, not applicable, applied, not applied), except a step waiting for a reboot (see below).
 * Docs: a Manual page button on every card opens the step's page (hardware fixes) or its heading in `docs/WIZARD.md`, and the menu has Known limitations.
+
+## How the window gets root
+
+Steps that change the system run through `sudo`, not `pkexec`: the desktop's polkit dialog cannot take input from the on-screen
+keyboard (`gjsosk`), so a tablet without a keyboard could never type its password there. The window asks once, in its own dialog.
+
+* `elevate.py` (no GTK): `check()` runs `sudo -n -v` and `sudo -n -l env` (the form steps use) before **every** root step and
+  returns `ok`, `needs_password`, `not_allowed`, `locked`, `timeout` or `unusable` (any text it does not recognise, shown raw).
+  `prime()` runs `sudo -S -p '' -v` once with the password on stdin and returns `ok`, `wrong_password`, `not_allowed`, `locked`,
+  `unusable` or `timeout`. The password is never in argv, the environment, a log, the saved state or an exception; the entry is
+  emptied after use. Python cannot zero the `str` it came from, so it is not kept. Every call has a timeout and runs in a worker.
+* sudo runs in its **own process group but not its own session**: measured with real sudo (`tools/sudo-matrix.sh`, results in
+  testing.md), a sudo started in a new session never finds the timestamp the prime wrote, so every step would ask again.
+* The dialog is a plain `Gtk.PasswordEntry` with the reveal icon; Continue stays disabled while it is empty. **Two wrong passwords
+  per window** end the offers (Fedora locks after three tries `[⚠️ UNVERIFIED]` on the tablet; the count is per window and is reset
+  by a right password or after 600 s of the monotonic clock, which stops during suspend, so the wait is "at least 10 minutes"; that
+  the real lockout lasts about 10 minutes is `[⚠️ UNVERIFIED]` on the tablet;
+  the advice is to use a terminal or wait, never to restart the window). A `locked` result shows the lockout text.
+  Cancel changes nothing. The check, the dialog and the prime all count as busy; a close request while the dialog is open cancels the
+  authorisation (nothing runs, the window stays open), and closing while the prime runs kills it.
+* If the authorisation runs out between `check()` and the step (exit 1 and nothing but sudo's one "a password is required" line),
+  the window says nothing was changed and the step is **not** run again; any other failure is an ordinary failure.
+* **Reboot now** probes `systemctl reboot --no-ask-password` (polkit normally allows it for the active session `[⚠️ UNVERIFIED]` on the tablet); only an
+  authorisation failure leads to the dialog and `sudo -n systemctl reboot`. The 120 s limit covers the reboot command only.
+* The step scripts never call `sudo` or `pkexec` themselves (a test greps for it); without `sudo` installed the window falls back
+  to `pkexec` as before.
+
+**After "Close anyway".** The window is gone but the process stays alive until the running step has saved its result. A new launch in
+that time finds a closed window and does nothing visible (there is no widget to show a toast on); once the step has finished the
+process exits and the next launch opens a fresh window. A failed save at that point is printed to stderr.
+
+## After a step that needs a reboot
+
+Steps with `reboot=yes` (`system-update`, `smt`, `wifi-ath10k-firmware`) can still detect "not applied" until the machine restarts.
+After a successful apply or revert such a step is *pending*: its card shows **Reboot now** (reboots), **Reboot later** (next
+step; the reboot is offered again on the Finish page and on All set), and Revert / Run again where they apply, whatever detection
+says. It shows "Applied. Reboot to finish." or "Reverted. Reboot to finish."; a failed re-run shows the failure and Apply again.
+The pending set is saved as `reboot_pending: {step id: boot id}` and only counts while the boot id is the same, so a relaunch
+before rebooting shows the same card and a real reboot clears it. Resume passes over pending steps.
+
+`system-update` is the exception: it needs a reboot only if a kernel package was **installed after this boot started** (the install
+times from `rpm -q kernel-core --qf '%{INSTALLTIME}\n'` against the boot time; no version comparison, and older kernels that Fedora keeps
+next to the running one do not count). The answer is recorded when the step finishes, on the worker thread, so the card does not
+change while it is open. With no new kernel it shows the normal buttons; with one the later-button reads **Continue without
+rebooting** and hardware steps opened before the reboot carry a one-line note. An answer that cannot be had (no `rpm`, a failure, a
+timeout, nothing parseable) is unknown and counts as needed, without the sentence. `[⚠️ UNVERIFIED]` that `dnf` sets `INSTALLTIME`
+for `kernel-core` on the tablet.
 
 ## Out of scope
 

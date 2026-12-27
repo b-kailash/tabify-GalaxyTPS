@@ -421,10 +421,13 @@ def detect(fix):
 def build_command(fix, action, elevator):
     """Command line that runs <action>.sh with the right privileges."""
     script = fix.script(action)
+    # script_env reads fix.extra_env, which the run worker sets just before this call and no detect.sh reads, so the
+    # shared dict is not raced in practice (run_step and the detect threads never need the same keys).
     env = ["{}={}".format(*kv) for kv in script_env(fix).items()]
     user = invoking_user()
     if fix.root and os.geteuid() != 0:
-        return [elevator, "env"] + env + ["bash", script]
+        prefix = list(elevator) if isinstance(elevator, (list, tuple)) else [elevator]      # ["sudo", "-n"] or "pkexec"
+        return prefix + ["env"] + env + ["bash", script]
     if not fix.root and os.geteuid() == 0:
         return ["runuser", "-u", user.pw_name, "--", "env"] + env + ["bash", script]
     return ["env"] + env + ["bash", script]

@@ -13,6 +13,7 @@ import time
 import unittest
 from types import SimpleNamespace
 
+import fakesudo
 from test_wizard import ROOT, TOOL, core, make_fake_path, read, wizard
 
 sys.path.insert(0, ROOT)
@@ -188,7 +189,7 @@ class StateOverrideTests(unittest.TestCase):
             self.assertTrue(wizard.save_state(core, {"steps": {"a": {"result": "done"}}}))
             self.assertEqual(json.loads(read(path)), {"steps": {"a": {"result": "done"}}})
 
-    def test_save_never_chowns_an_override_even_when_euid_is_zero_elsewhere(self):
+    def test_state_override_is_none_when_the_wizard_sees_euid_zero(self):
         # as root the override is not honoured at all, so a root save goes to the invoking user's home, not the variable
         wizard.os.geteuid = lambda: 0
         with tempfile.TemporaryDirectory() as tmp:
@@ -397,7 +398,8 @@ class EscapeTests(unittest.TestCase):
 
     def test_data_derived_widget_text_is_escaped(self):
         """A raw '&' in a title, subtitle or description reaches libadwaita as markup and logs a warning."""
-        widgets = {"PreferencesGroup", "ActionRow", "ExpanderRow", "SwitchRow", "ComboRow", "Toast", "StatusPage"}   # parse markup; Banner, WindowTitle, NavigationPage do not
+        # widgets that parse markup: the measured ones from MARKUP_TABLE, plus those that have no property to measure
+        widgets = {name for name, parses in MARKUP_TABLE.items() if parses == "True"} | {"PreferencesGroup", "SwitchRow", "ComboRow", "Toast", "StatusPage"}
         setters = {"set_title", "set_subtitle", "set_description"}
         returns_escaped = {"esc", "base_subtitle"}                # base_subtitle() escapes what it returns
         bad_literal = re.compile(r"&(?!(amp|lt|gt|quot|apos|#\d+);)|<")
@@ -622,6 +624,31 @@ def hook_rc(rc, gate=None, calls=None):
             raise RuntimeError("boom")
         return rc
     return hook
+if os.environ.get("TEST_BOOT_ID"):
+    ui_window.boot_id_hook = lambda: os.environ["TEST_BOOT_ID"]
+KERNEL_QUERIES = []
+if os.environ.get("TEST_KERNEL"):                # {"times": [install times] or null, "boot": boot time or null}
+    _kv = json.loads(os.environ["TEST_KERNEL"])
+    ui_window.install_times_hook = lambda: KERNEL_QUERIES.append(threading.current_thread() is threading.main_thread()) or _kv["times"]
+    ui_window.boot_time_hook = lambda: _kv["boot"]
+if os.environ.get("TEST_GATE"):
+    ui_window.gate_enabled = True
+def texts(w):
+    out = []
+    def walk(x):
+        if isinstance(x, Gtk.Label):
+            out.append(x.get_label())
+        c = x.get_first_child()
+        while c is not None:
+            walk(c)
+            c = c.get_next_sibling()
+    walk(w.scroller)
+    return out
+def root_step(w, sid=None):
+    return next(s for s in w.steps if s.root and (sid is None or s.id == sid))
+def dialog_heading(w):
+    d = w.warn_dialog
+    return None if d is None else d.get_heading()
 polls = [0]
 def windows():
     return [w for w in Gtk.Window.list_toplevels() if hasattr(w, "busy")]
@@ -648,14 +675,16 @@ def act():
                   flush=True)
         elif mode == "busyrule":
             step = w.steps[0]
+            w.detected[step.id] = "not applied"               # seeded, so the card has its Skip, Preview and Apply
             w.show_step(step)
             w.busy, w.running_id = True, step.id
             w.apply_busy_state()
-            print("BUSY list=%%s buttons=%%s limits=%%s" %% (w.listbox.get_sensitive(),
-                  [b.get_sensitive() for b in w.action_buttons], w.act_limits.get_enabled()), flush=True)
+            print("BUSY list=%%s buttons=%%s limits=%%s locks=%%s" %% (w.listbox.get_sensitive(),
+                  [b.get_sensitive() for b in w.action_buttons], w.act_limits.get_enabled(), [x.get_sensitive() for x in w.lock_widgets]), flush=True)
             w.busy, w.running_id = False, None
             w.apply_busy_state()
-            print("IDLE list=%%s limits=%%s" %% (w.listbox.get_sensitive(), w.act_limits.get_enabled()), flush=True)
+            print("IDLE list=%%s limits=%%s buttons=%%s locks=%%s" %% (w.listbox.get_sensitive(), w.act_limits.get_enabled(),
+                  [b.get_sensitive() for b in w.action_buttons], [x.get_sensitive() for x in w.lock_widgets]), flush=True)
         elif mode == "page":
             print("PAGE %%s resume=%%s" %% (w.current_step_id, getattr(w.resume_step(), "id", None)), flush=True)
         elif mode == "docs":
@@ -773,6 +802,17 @@ def act():
             gate.set()
             wait_for(lambda: not w.held and not w.busy)
             print("CLOSED %%s saved=%%s" %% (action, saved_ids()), flush=True)
+        elif mode == "savefail-reboot":
+            toasts = []
+            _add = w.toasts.add_toast
+            w.toasts.add_toast = lambda t: (toasts.append(t.get_title()), _add(t))[1]
+            wizard.save_state = lambda *a, **k: False
+            ui_window.quit_hook = lambda: None
+            ui_window.reboot_command = ["true"]
+            w.reboot.add(w.steps[0].id)
+            w.show_finish()
+            w.reboot_now()
+            print("SAVEFAIL toasts=%%s" %% toasts, flush=True)
         elif mode.startswith("reboot-"):
             kind = mode.split("-", 1)[1]
             quits = []
@@ -794,11 +834,14 @@ def act():
             gate = threading.Event()
             ui_window.run_step_hook = hook_rc(0, gate)
             app = w.get_application()
+            shown = []
+            _add = w.toasts.add_toast
+            w.toasts.add_toast = lambda t: (shown.append(t.get_title()), _add(t))[1]
             w.show_step(w.steps[-1])
             w.run(w.steps[-1], "apply", False)
             app.activate_action("start-page", GLib.Variant.new_string("hardware"))
             wait_for(lambda: False, 0.5)
-            print("BUSY_LAUNCH page=%%s" %% w.current_step_id, flush=True)
+            print("BUSY_LAUNCH page=%%s last=%%s toasts=%%s" %% (w.current_step_id, w.steps[-1].id, shown), flush=True)
             gate.set()
             wait_for(lambda: not w.busy)
             w.show_step(w.steps[-1])
@@ -831,11 +874,351 @@ def act():
                 return False
             w.run(step, "apply", False)
             GLib.timeout_add(1500, phase2)
+        elif mode.startswith("pw-"):
+            kind = mode[3:]
+            import elevate
+            step = root_step(w, "smt")
+            calls = []
+            ui_window.run_step_hook = hook_rc(0, None, calls)
+            PW = open(os.path.join(os.environ["FAKE_DIR"], "password"), encoding="utf-8").read()
+            def asking():
+                return w.warn_dialog is not None and w.password_entry is not None and dialog_heading(w) == "Administrator password"
+            def type_in(text, rid="ok"):
+                w.password_entry.set_text(text)
+                w.answer_dialog(rid)
+            if kind == "passwordless":
+                print("PRIME", elevate.prime(PW).code, flush=True)
+                w.run(step, "apply", False)
+                wait_for(lambda: calls and not w.busy)
+                print("PASSWORDLESS dialog=%%s calls=%%s results=%%s" %% (w.warn_dialog is not None, len(calls), w.results.get(step.id)), flush=True)
+            elif kind in ("ok", "busy"):
+                w.show_step(step)
+                w.run(step, "apply", False)
+                wait_for(asking)
+                print("ASKING busy=%%s list=%%s buttons=%%s limits=%%s calls=%%s" %% (w.busy, w.listbox.get_sensitive(), sens(w), w.act_limits.get_enabled(), len(calls)), flush=True)
+                w.run(step, "apply", False)                       # a second start while asking is ignored
+                if kind == "busy":
+                    # libadwaita keeps a window's close request back while a dialog shows, so the handler is called directly
+                    ret = w.on_close_request(w)
+                    print("CLOSEDASKING ret=%%s busy=%%s authing=%%s calls=%%s saved=%%s" %% (ret, w.busy, w.authing, len(calls), saved_ids()), flush=True)
+                else:
+                    type_in(PW)
+                    wait_for(lambda: calls and not w.busy)
+                    print("OK calls=%%s results=%%s wrong=%%s dialog=%%s saved=%%s" %% (len(calls), w.results.get(step.id), w.wrong_passwords, w.warn_dialog is not None, saved_ids()), flush=True)
+                    buf = w.log_for(step.id)
+                    with open(os.environ["TABPRO_WIZARD_STATE"], encoding="utf-8") as fh:
+                        state_text = fh.read()
+                    print("LEAKCHECK log=%%s state=%%s title=%%s" %% (PW in buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False), PW in state_text, PW in w.title_widget.get_subtitle()), flush=True)
+            elif kind == "primeclose":
+                w.run(step, "apply", False)
+                wait_for(asking)
+                type_in(PW)
+                wait_for(lambda: open(os.path.join(os.environ["FAKE_DIR"], "calls")).read().count("-S") == 1, 5)
+                import elevate as _el
+                running = _el._child is not None
+                ret = w.on_close_request(w)                        # the prime is hanging: the close request kills it and asks nothing
+                wait_for(lambda: _el._child is None, 5)
+                print("PRIMECLOSE running=%%s ret=%%s authing=%%s busy=%%s child_gone=%%s calls=%%s saved=%%s" %% (running, ret, w.authing, w.busy, _el._child is None, len(calls), saved_ids()), flush=True)
+            elif kind == "empty":
+                w.run(step, "apply", False)
+                wait_for(asking)
+                print("EMPTY confirm_enabled=%%s" %% w.warn_dialog.get_response_enabled("ok"), flush=True)
+                w.password_entry.set_text("x")
+                print("TYPED confirm_enabled=%%s" %% w.warn_dialog.get_response_enabled("ok"), flush=True)
+                w.password_entry.set_text("")
+                w.answer_dialog("ok")                              # an empty answer re-asks and is not a try
+                wait_for(lambda: asking() and w.authing)
+                print("EMPTYANSWER wrong=%%s asking=%%s" %% (w.wrong_passwords, asking()), flush=True)
+                w.answer_dialog("cancel")
+            elif kind == "cancel":
+                w.show_step(step)
+                w.run(step, "apply", False)
+                wait_for(asking)
+                type_in("", "cancel")
+                wait_for(lambda: not w.busy)
+                print("CANCELLED busy=%%s buttons=%%s calls=%%s wrong=%%s saved=%%s results=%%s" %% (w.busy, sens(w), len(calls), w.wrong_passwords, saved_ids(), w.results.get(step.id)), flush=True)
+            elif kind == "wrong-then-right":
+                w.run(step, "apply", False)
+                wait_for(asking)
+                type_in("nope")
+                wait_for(lambda: w.wrong_passwords == 1 and asking())
+                print("WRONG1 wrong=%%s reasked=%%s" %% (w.wrong_passwords, asking()), flush=True)
+                print("WRONGNOTE %%s" %% w.warn_dialog.get_body().replace(chr(10), " "), flush=True)
+                type_in(PW)
+                wait_for(lambda: calls and not w.busy)
+                print("RIGHT calls=%%s wrong=%%s results=%%s" %% (len(calls), w.wrong_passwords, w.results.get(step.id)), flush=True)
+            elif kind == "two-wrong":
+                clock = [1000.0]
+                ui_window.now_hook = lambda: clock[0]
+                w.run(step, "apply", False)
+                wait_for(asking)
+                type_in("nope")
+                wait_for(lambda: w.wrong_passwords == 1 and asking())
+                type_in("nope2")
+                wait_for(lambda: w.wrong_passwords == 2 and dialog_heading(w) == "Cannot get administrator rights")
+                print("TWOWRONG heading=%%s busy=%%s calls=%%s" %% (dialog_heading(w), w.busy, len(calls)), flush=True)
+                w.answer_dialog("ok")
+                w.run(step, "apply", False)                        # no third try, and no password dialog
+                wait_for(lambda: dialog_heading(w) == "Cannot get administrator rights")
+                print("REFUSED asking=%%s heading=%%s calls=%%s busy=%%s" %% (asking(), dialog_heading(w), len(calls), w.busy), flush=True)
+                print("STAMPED %%s" %% (w.locked_at == 1000.0), flush=True)
+                w.answer_dialog("ok")
+                clock[0] += 601                                    # the second-wrong-password path stamped the time: it decays
+                w.run(step, "apply", False)
+                wait_for(asking)
+                print("LIFTED asking=%%s wrong=%%s" %% (asking(), w.wrong_passwords), flush=True)
+                w.answer_dialog("cancel")
+            elif kind in ("preview-update", "preview-fix", "preview-expiry"):
+                if kind == "preview-fix":
+                    pstep = next(s for s in w.steps if s.phase == wizard.HARDWARE_PHASE)
+                else:
+                    pstep = next(s for s in w.steps if s.id == "system-update")
+                print("KIND %%s root=%%s kind=%%s" %% (kind, pstep.root, pstep.kind), flush=True)
+                if kind == "preview-expiry":
+                    print("PRIME", elevate.prime(PW).code, flush=True)
+                    def lone(core, st, values, action="apply", preview=False, elevator="sudo", on_output=None):
+                        on_output("sudo: a password is required\n")
+                        return 1
+                    ui_window.run_step_hook = lone
+                w.run(pstep, "apply", True)                        # a preview
+                if kind == "preview-update":
+                    wait_for(asking)
+                    print("PREVIEWASK asking=%%s busy=%%s calls=%%s" %% (asking(), w.busy, len(calls)), flush=True)
+                    type_in(PW)
+                    wait_for(lambda: calls and not w.busy)
+                    print("PREVIEWRAN calls=%%s %%s" %% (len(calls), calls[0]), flush=True)
+                elif kind == "preview-fix":
+                    wait_for(lambda: calls and not w.busy)
+                    print("PREVIEWFIX asking=%%s calls=%%s %%s" %% (asking(), len(calls), calls[0]), flush=True)
+                else:
+                    wait_for(lambda: not w.busy and not w.authing)
+                    buf = w.log_for(pstep.id)
+                    wait_for(lambda: "expired" in buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False), 3)
+                    log = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False)
+                    print("PREVIEWEXPIRED expired=%%s failed_line=%%s" %% ("expired" in log, "preview failed" in log), flush=True)
+            elif kind in ("raise-check", "raise-prime"):
+                CANARY = "canary\ud800word"
+                secret = RuntimeError("could not encode " + CANARY)
+                def boom(*a):
+                    raise secret
+                if kind == "raise-check":
+                    elevate.check = boom
+                else:
+                    elevate.prime = boom
+                w.run(step, "apply", False)
+                if kind == "raise-prime":
+                    wait_for(asking)
+                    type_in("canary-typed")
+                wait_for(lambda: dialog_heading(w) == "Cannot get administrator rights")
+                body = w.warn_dialog.get_body()
+                print("GUARD %%s busy=%%s authing=%%s wrong=%%s calls=%%s fixed=%%s leaked=%%s entry=%%r" %% (
+                    kind, w.busy, w.authing, w.wrong_passwords, len(calls), "Something went wrong while checking sudo" in body,
+                    "canary" in body or "encode" in body, w.password_entry.get_text() if w.password_entry else ""), flush=True)
+                w.answer_dialog("ok")
+            elif kind == "decay":
+                clock = [1000.0]
+                ui_window.now_hook = lambda: clock[0]
+                refused = lambda: dialog_heading(w) == "Cannot get administrator rights"
+                w.lock_out()                                       # what a locked result or a second wrong password does
+                w.run(step, "apply", False)
+                wait_for(refused)
+                print("DECAY1 asking=%%s wrong=%%s body=%%s" %% (asking(), w.wrong_passwords, "at least 10 minutes" in w.warn_dialog.get_body()), flush=True)
+                w.answer_dialog("ok")
+                clock[0] += 599
+                w.run(step, "apply", False)
+                wait_for(refused)
+                print("DECAY2 asking=%%s wrong=%%s" %% (asking(), w.wrong_passwords), flush=True)
+                w.answer_dialog("ok")
+                clock[0] += 2                                      # 601 s after the stamp
+                w.run(step, "apply", False)
+                wait_for(asking)
+                print("DECAY3 asking=%%s wrong=%%s stamp=%%s" %% (asking(), w.wrong_passwords, w.locked_at), flush=True)
+                type_in(PW)
+                wait_for(lambda: calls and not w.busy)
+                print("DECAY4 calls=%%s wrong=%%s stamp=%%s" %% (len(calls), w.wrong_passwords, w.locked_at), flush=True)
+            elif kind in ("notallowed", "weird", "locked", "notimestamp", "restricted"):
+                clock = [1000.0]
+                ui_window.now_hook = lambda: clock[0]
+                w.run(step, "apply", False)
+                wait_for(lambda: dialog_heading(w) == "Cannot get administrator rights" or asking())
+                if asking():
+                    type_in("bad" if kind == "locked" else PW)
+                    wait_for(lambda: dialog_heading(w) == "Cannot get administrator rights")
+                print("REFUSE %%s heading=%%s calls=%%s busy=%%s body=%%s" %% (kind, dialog_heading(w), len(calls), w.busy, w.warn_dialog.get_body().replace(chr(10), " ")), flush=True)
+                w.answer_dialog("ok")
+                if kind == "locked":                               # the locked result stamped the time too
+                    print("LOCKSTAMP %%s wrong=%%s" %% (w.locked_at == 1000.0, w.wrong_passwords), flush=True)
+                    clock[0] += 601
+                    w.run(step, "apply", False)
+                    wait_for(asking)
+                    print("LOCKLIFT asking=%%s wrong=%%s" %% (asking(), w.wrong_passwords), flush=True)
+                    w.answer_dialog("cancel")
+            elif kind == "expiry":
+                print("PRIME", elevate.prime(PW).code, flush=True)
+                def lone(core, st, values, action="apply", preview=False, elevator="sudo", on_output=None):
+                    on_output("sudo: a password is required\n")
+                    return 1
+                def after_work(core, st, values, action="apply", preview=False, elevator="sudo", on_output=None):
+                    on_output("installing things\n")
+                    on_output("sudo: a password is required\n")
+                    return 1
+                ui_window.run_step_hook = lone
+                w.run(step, "apply", False)
+                wait_for(lambda: not w.busy and not w.authing)
+                wait_for(lambda: "expired" in w.log_for(step.id).get_text(w.log_for(step.id).get_start_iter(), w.log_for(step.id).get_end_iter(), False), 3)
+                log = w.log_for(step.id).get_text(w.log_for(step.id).get_start_iter(), w.log_for(step.id).get_end_iter(), False)
+                print("EXPIRED expired=%%s results=%%s" %% ("expired" in log, w.results.get(step.id)), flush=True)
+                ui_window.run_step_hook = after_work
+                w.run(step, "apply", False)
+                wait_for(lambda: not w.busy and w.results.get(step.id) == "failed")
+                log = w.log_for(step.id).get_text(w.log_for(step.id).get_start_iter(), w.log_for(step.id).get_end_iter(), False)
+                print("ORDINARY expired=%%s results=%%s" %% ("expired" in log, w.results.get(step.id)), flush=True)
+                plain = next((s for s in w.steps if not s.root), None)          # a step that never needed sudo
+                print("NONROOT found=%%s" %% (plain is not None), flush=True)
+                ui_window.run_step_hook = lone
+                w.run(plain, "apply", False)
+                wait_for(lambda: not w.busy and w.results.get(plain.id) == "failed")
+                log = w.log_for(plain.id).get_text(w.log_for(plain.id).get_start_iter(), w.log_for(plain.id).get_end_iter(), False)
+                print("NONROOTRESULT expired=%%s results=%%s" %% ("expired" in log, w.results.get(plain.id)), flush=True)
+        elif mode.startswith("pwreboot-"):
+            kind = mode.split("-", 1)[1]
+            quits = []
+            ui_window.quit_hook = lambda: quits.append(1)
+            PW = open(os.path.join(os.environ["FAKE_DIR"], "password"), encoding="utf-8").read()
+            w.reboot.add(w.steps[0].id)
+            w.show_finish()
+            w.reboot_now()
+            if kind == "allowed" or kind == "other":
+                wait_for(lambda: not w.rebooting, 10)
+                print("REBOOT %%s quits=%%s rebooting=%%s dialog=%%s" %% (kind, len(quits), w.rebooting, w.warn_dialog is not None), flush=True)
+            else:
+                wait_for(lambda: w.warn_dialog is not None, 10)
+                print("AUTH rebooting=%%s busy=%%s heading=%%s" %% (w.rebooting, w.busy, dialog_heading(w)), flush=True)
+                if kind == "cancel":
+                    w.password_entry.set_text("")
+                    w.answer_dialog("cancel")
+                    wait_for(lambda: not w.rebooting, 5)
+                    print("CANCELREBOOT rebooting=%%s buttons=%%s quits=%%s" %% (w.rebooting, sens(w), len(quits)), flush=True)
+                else:
+                    w.password_entry.set_text(PW)
+                    w.answer_dialog("ok")
+                    wait_for(lambda: not w.rebooting, 10)
+                    print("REBOOT %%s quits=%%s rebooting=%%s" %% (kind, len(quits), w.rebooting), flush=True)
+        elif mode == "handover":
+            import subprocess
+            first_hw = next((s_.id for s_ in w.steps if s_.phase == wizard.HARDWARE_PHASE), w.steps[0].id)
+            w.show_step(w.steps[-1])
+            p = subprocess.Popen([sys.executable, "-B", %(tool)r, "--force", "gui"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            wait_for(lambda: w.current_step_id == first_hw, 15)
+            out, err = p.communicate(timeout=30)
+            print("HANDOVER page=%%s expect=%%s rc=%%s" %% (w.current_step_id, first_hw, p.returncode), flush=True)
+            p = subprocess.Popen([sys.executable, "-B", %(tool)r, "--force", "gui", "--only", "snapshot"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            wait_for(lambda: p.poll() is not None, 15)
+            out, err = p.communicate(timeout=30)
+            print("NOTICE %%s" %% out.strip(), flush=True)
+        elif mode == "confirmrevert":
+            calls = []
+            def hook(core, st, values, action="apply", preview=False, elevator="sudo", on_output=None):
+                calls.append((st.id, action, preview, dict(values) == st.defaults()))
+                on_output("fake output\n")
+                return 0
+            ui_window.run_step_hook = hook
+            step = next(s_ for s_ in w.steps if os.path.isfile(s_.script("revert")) and s_.options)
+            DETECT[step.id] = "applied"
+            w.values[step.id] = dict(w.values[step.id], **{step.options[0].name: step.options[0].choices[-1][0]})   # not the defaults
+            w.detected[step.id] = "applied"
+            w.show_step(step)
+            w.confirm_revert(step)
+            print("REVERTASK dialog=%%s" %% (w.warn_dialog is not None), flush=True)
+            w.answer_dialog("go")
+            wait_for(lambda: calls and not w.busy)
+            print("REVERTED calls=%%s results=%%s" %% (calls, w.results.get(step.id)), flush=True)
+            wait_for(lambda: w.detected.get(step.id) is not None)
+            print("ROW %%s" %% [r.label for r in w.rows() if r.step_id == step.id][0], flush=True)
+        elif mode == "riskonce":
+            calls = []
+            ui_window.run_step_hook = hook_rc(0, None, calls)
+            a, b = w.steps[0], w.steps[1]
+            w.run_with_risk(a, False)
+            print("RISK first dialog=%%s" %% (w.warn_dialog is not None), flush=True)
+            w.answer_dialog("go")
+            wait_for(lambda: calls and not w.busy)
+            w.run_with_risk(b, False)
+            asked = w.warn_dialog is not None
+            wait_for(lambda: len(calls) == 2 and not w.busy)
+            print("RISK second dialog=%%s calls=%%s" %% (asked, len(calls)), flush=True)
+        elif mode == "buttonlists":
+            plain = w.steps[0]                                    # every shipped step has a revert script: pretend this one has none
+            again = next(s_ for s_ in w.steps if os.path.isfile(s_.script("revert")) and s_.oneshot and not s_.options)
+            real_has_script = w.has_script
+            w.has_script = lambda st, name: False if st.id == plain.id else real_has_script(st, name)
+            for st_ in (plain, again):
+                w.detected[st_.id] = "applied"
+                w.show_step(st_)
+                print("LIST %%s %%s" %% (st_.id, "|".join(labels(w))), flush=True)
+        elif mode == "nontab":
+            print("NONTAB page=%%s first=%%s banner=%%s" %% (w.current_step_id, w.steps[0].id, [t for t in texts(w) if "not a Galaxy TabPro S" in t]), flush=True)
+        elif mode == "rebootoffers":
+            out = {}
+            w.show_finish(); out["finish_none"] = labels(w)
+            w.show_all_set(); out["allset_none"] = labels(w)
+            w.reboot.add(w.steps[0].id)
+            w.show_finish(); out["finish_pending"] = labels(w)
+            w.show_all_set(); out["allset_pending"] = labels(w)
+            for k, v in out.items():
+                print("OFFER %%s %%s" %% (k, "|".join(v)), flush=True)
+        elif mode == "pending":
+            step = next(s for s in w.steps if s.id == "smt")
+            calls = []
+            ui_window.run_step_hook = hook_rc(0, None, calls)
+            w.show_step(step)
+            w.run(step, "apply", False)
+            wait_for(lambda: calls and not w.busy)
+            wait_for(lambda: w.detected.get(step.id) is not None)
+            print("PENDING labels=%%s sens=%%s reboot=%%s" %% ("|".join(labels(w)), sens(w), sorted(w.reboot)), flush=True)
+            print("PENDINGTEXT %%s" %% " / ".join(t for t in texts(w) if "Reboot" in t or "Applied" in t), flush=True)
+            print("STATE pending=%%s resume=%%s" %% (w.state.get("reboot_pending"), getattr(w.resume_step(), "id", None)), flush=True)
+            ui_window.run_step_hook = hook_rc(1, None, calls)
+            w.run(step, "apply", False)
+            wait_for(lambda: len(calls) == 2 and not w.busy)
+            wait_for(lambda: w.detected.get(step.id) is not None)
+            print("PENDINGFAIL labels=%%s results=%%s texts=%%s" %% ("|".join(labels(w)), w.results.get(step.id), " / ".join(t for t in texts(w) if "Failed" in t)), flush=True)
+            ui_window.run_step_hook = hook_rc(0, None, calls)
+            w.run(step, "revert", False)
+            wait_for(lambda: len(calls) == 3 and not w.busy)
+            wait_for(lambda: w.detected.get(step.id) is not None)
+            print("PENDINGREVERT texts=%%s" %% " / ".join(t for t in texts(w) if "Reverted" in t), flush=True)
+            w.go_next(step)
+            print("LATER page=%%s" %% w.current_step_id, flush=True)
+        elif mode == "relaunch":
+            step = next(s for s in w.steps if s.id == "smt")
+            w.show_step(step)
+            print("RELAUNCH page=%%s reboot=%%s labels=%%s resume=%%s" %% (w.current_step_id, sorted(w.reboot), "|".join(labels(w)), getattr(w.resume_step(), "id", None)), flush=True)
+            w.show_all_set()
+            print("ALLSET labels=%%s" %% "|".join(labels(w)), flush=True)
+        elif mode in ("kernelnew", "kernelsame", "kernelsmt"):
+            step = next(s for s in w.steps if s.id == ("smt" if mode == "kernelsmt" else "system-update"))
+            calls = []
+            ui_window.run_step_hook = hook_rc(0, None, calls)
+            DETECT[step.id] = "applied"
+            w.show_step(step)
+            w.run(step, "apply", False)
+            wait_for(lambda: calls and not w.busy)
+            wait_for(lambda: w.detected.get(step.id) == "applied")
+            print("UPDATE labels=%%s reboot=%%s pending=%%s newkernel=%%s" %% ("|".join(labels(w)), sorted(w.reboot), w.state.get("reboot_pending"), w.new_kernel), flush=True)
+            print("UPDATETEXT %%s" %% " / ".join(t for t in texts(w) if "kernel" in t), flush=True)
+            print("QUERIES %%s ONMAIN %%s" %% (len(KERNEL_QUERIES), KERNEL_QUERIES), flush=True)
+            hw = next(s for s in w.steps if s.phase == wizard.HARDWARE_PHASE)
+            w.show_step(hw)
+            print("HARDWARE %%s" %% " / ".join(t for t in texts(w) if "kernel" in t), flush=True)
     if mode not in ("plain", "guard", "dialog", "narrow", "wide", "busyrule", "runrevert"):
         GLib.timeout_add(300, finish)                 # the mode is done: close now, not at a fixed time
     return False
 def finish():
     for w in windows():
+        d = w.get_visible_dialog() if hasattr(w, "get_visible_dialog") else None
+        if d is not None:
+            d.force_close()                          # a window with a dialog showing does not close
         w.busy = False
         w.close_confirmed = True
         w.close()
@@ -865,6 +1248,7 @@ runpy.run_path(%(tool)r, run_name="__main__")
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 ALLOWED = (re.compile(r"gdk_frame_timings_presented"),)
+BUS_NOISE = (re.compile(r"xdg-desktop-portal|atk-bridge|org\.a11y\.Bus"),)       # only the test that runs a private session bus
 SUSPECT = re.compile(r"Warning|WARNING|Gtk-|Gdk-|Adwaita-|Traceback", re.I)
 
 
@@ -880,25 +1264,41 @@ MARKUP_PROBE = r"""
 import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw
+from gi.repository import Adw, Gtk
 Adw.init()
 t = "A & B <c>"
 print("ActionRow", Adw.ActionRow(title=t).get_use_markup())
 print("ExpanderRow", Adw.ExpanderRow(title=t).get_use_markup())
 print("Banner", Adw.Banner(title=t).get_use_markup())
-print("NavigationPage", Adw.NavigationPage(title=t, tag="x").get_title() == t)
-print("WindowTitle", Adw.WindowTitle(title=t, subtitle=t).get_subtitle() == t)
+
+
+def labels(widget):
+    found, child = [], widget.get_first_child()
+    while child:
+        if isinstance(child, Gtk.Label):
+            found.append(child)
+        found += labels(child)
+        child = child.get_next_sibling()
+    return found
+
+
+# WindowTitle: measured on the labels it renders (a stored property is always the raw string and proves nothing).
+title_labels = labels(Adw.WindowTitle(title=t, subtitle=t))
+assert len(title_labels) == 2, title_labels
+print("WindowTitle", any(label.get_use_markup() for label in title_labels))
 """
 
-# The expected table: which widgets read their text as markup (so need esc()) and which are plain text.
-MARKUP_TABLE = {"ActionRow": "True", "ExpanderRow": "True", "Banner": "False", "NavigationPage": "True", "WindowTitle": "True"}
+# The expected table, one meaning for every value: "True" = the widget parses its text as markup (so needs esc()),
+# "False" = it shows the text as given (never esc()). The static esc() rule above reads it.
+MARKUP_TABLE = {"ActionRow": "True", "ExpanderRow": "True", "Banner": "False", "WindowTitle": "False"}
 
 
 @unittest.skipUnless(have_display(), "needs PyGObject with GTK 4, libadwaita and a display")
 class MarkupTableTests(unittest.TestCase):
-    """ActionRow and ExpanderRow parse markup (use esc()); Banner does not by default (no esc, and none is used); NavigationPage and WindowTitle return the text
-    unchanged (never esc()). StatusPage has no property: it is escaped in the code and checked by the static rule.
-    [UNVERIFIED on libadwaita 1.4 vs 1.5 until the container run]."""
+    """ActionRow and ExpanderRow parse markup (use esc()); Banner and WindowTitle show the text as given (never esc(); WindowTitle
+    is measured on its rendered labels). NavigationPage's title is shown by a header bar the page does not own, so it is not
+    measured here. StatusPage has no property: it is escaped in the code and checked by the static rule. The same table holds on
+    libadwaita 1.4 and 1.5 (the Fedora 39 and 40 container runs)."""
 
     def test_widget_markup_table(self):
         r = subprocess.run([sys.executable, "-B", "-c", MARKUP_PROBE], capture_output=True, text=True, timeout=60)
@@ -920,14 +1320,15 @@ class WindowSmokeTests(unittest.TestCase):
         env.update({"PATH": fake, "HOME": tmp, "XDG_STATE_HOME": tmp, "XDG_CONFIG_HOME": tmp, "XDG_DATA_HOME": tmp,
                     "XDG_CACHE_HOME": tmp, "TABPRO_STATE_DIR": tmp,
                     "TABPRO_WIZARD_STATE": os.path.join(tmp, "progress-state.json")})
+        env["GTK_A11Y"] = "none"                 # no accessibility bus: a test must never depend on (or disturb) the desktop's
         if slow_detection:                       # the fake detect takes a while, so detection is certainly in flight
             env["TEST_SLOW_DETECT"] = "1"
         if width:
             env["TEST_WIDTH"] = str(width)
         return env, mark
 
-    def check(self, r, tmp, mark, writes_state=False):
-        suspects = [ln for ln in r.stderr.splitlines() if SUSPECT.search(ln) and not any(a.search(ln) for a in ALLOWED)]
+    def check(self, r, tmp, mark, writes_state=False, allow=()):
+        suspects = [ln for ln in r.stderr.splitlines() if SUSPECT.search(ln) and not any(a.search(ln) for a in ALLOWED + tuple(allow))]
         self.assertEqual(suspects, [], "\n".join(r.stderr.splitlines()[-15:]))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr[-800:])
         self.assertFalse(os.path.exists(mark), "a window started a root step: " + read(mark) if os.path.exists(mark) else "")
@@ -935,19 +1336,30 @@ class WindowSmokeTests(unittest.TestCase):
         if not writes_state:
             self.assertEqual(written, [], "a window wrote the progress file")
 
-    def run_window(self, mode, delay, *args, slow=False, width=None, writes_state=False, seed=None):
+    def run_window(self, mode, delay, *args, slow=False, width=None, writes_state=False, seed=None, env_extra=None, force=True, wrap=(), allow=()):
         with tempfile.TemporaryDirectory() as tmp:
             env, mark = self.isolated(tmp, slow, width)
+            if env_extra:
+                env.update(env_extra)
+                if env.pop("PRIVATE_RUNTIME", None):                  # a private session bus must not touch the desktop's runtime folder
+                    rt = os.path.join(tmp, "run")
+                    os.mkdir(rt, 0o700)
+                    wl = env.get("WAYLAND_DISPLAY", "")
+                    if wl and not os.path.isabs(wl):
+                        env["WAYLAND_DISPLAY"] = os.path.join(env.get("XDG_RUNTIME_DIR", ""), wl)
+                    env["XDG_RUNTIME_DIR"] = rt
+                if "PATH_FIRST" in env_extra:                         # the fake sudo and systemctl come first on PATH
+                    env["PATH"] = env.pop("PATH_FIRST") + os.pathsep + env["PATH"]
             if seed is not None:                                  # saved progress written before the window opens
                 with open(env["TABPRO_WIZARD_STATE"], "w", encoding="utf-8") as fh:
                     json.dump(seed, fh)
             driver = os.path.join(tmp, "driver.py")
             with open(driver, "w", encoding="utf-8") as fh:
                 fh.write(DRIVER % {"tool": TOOL, "root": ROOT_DIR})
-            r = subprocess.run([sys.executable, "-B", driver, mode, str(delay), "--force"] + list(args), env=env,
+            r = subprocess.run(list(wrap) + [sys.executable, "-B", driver, mode, str(delay)] + (["--force"] if force else []) + list(args), env=env,
                                capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL, cwd=tmp)
             self.assertNotIn("NO WINDOW", r.stdout)
-            self.check(r, tmp, mark, writes_state)
+            self.check(r, tmp, mark, writes_state, allow)
             return r
 
     def test_fix_window_opens_and_closes(self):
@@ -981,8 +1393,12 @@ class WindowSmokeTests(unittest.TestCase):
         self.assertIn("list=False", busy)
         self.assertIn("limits=False", busy)
         self.assertNotIn("True", busy.split("buttons=")[1].split("limits")[0])     # every action button is off
+        self.assertIn("buttons=[False, False, False]", busy)                       # and there are buttons to switch off
+        self.assertNotIn("True", busy.split("locks=")[1])                           # the Manual button and the option widgets are locked
+        self.assertNotEqual(busy.split("locks=")[1].strip(), "[]")
         idle = next(ln for ln in r.stdout.splitlines() if ln.startswith("IDLE"))
-        self.assertIn("list=True limits=True", idle)
+        self.assertIn("list=True limits=True buttons=[True, True, True]", idle)
+        self.assertNotIn("False", idle.split("locks=")[1])
 
     def out(self, mode, **kw):
         return self.run_window(mode, 2500, "wizard", width=1200, **kw).stdout
@@ -1060,6 +1476,10 @@ class WindowSmokeTests(unittest.TestCase):
         o = self.out("closeanyway-revert", writes_state=True)
         self.assertIn("CLOSED revert saved=[]", o)
 
+    def test_a_failed_save_before_the_reboot_shows_a_toast(self):
+        o = self.out("savefail-reboot", writes_state=True)
+        self.assertIn("SAVEFAIL toasts=[\"Could not save the wizard's progress\"]", o)
+
     def test_reboot_paths(self):
         ok = self.out("reboot-ok", writes_state=True)
         self.assertIn("REBOOTING flag=True list=False buttons=[False, False] guard_dialog=True", ok)
@@ -1068,11 +1488,254 @@ class WindowSmokeTests(unittest.TestCase):
             o = self.out("reboot-" + kind, writes_state=True)
             self.assertRegex(o, "REBOOTED %s quits=0 rebooting=False list=True buttons=\\[True, True\\]" % kind)
 
+    # ---- Phase 6: the in-window password prompt (fake sudo, see fakesudo.py) ------------------------
+    def gated(self, mode, files=None, extra=None, **kw):
+        fk = fakesudo.Fakes()
+        self.addCleanup(fk.close)
+        for k, v in (files or {}).items():
+            fk.set(k, v)
+        env = {"PATH_FIRST": fk.bin, "FAKE_DIR": fk.dir, "TEST_GATE": "1"}
+        env.update(extra or {})
+        r = self.run_window(mode, 2500, "wizard", width=1200, env_extra=env, writes_state=True, **kw)
+        self.assertEqual(fk.read("leak"), "", "the fake sudo saw the password in argv or the environment")
+        self.assertNotIn(fk.read("password"), r.stdout + r.stderr)
+        self.assertNotIn("canary", r.stderr)                    # the guard tests' secret never reaches stderr
+        return r.stdout, fk
+
+    def test_password_dialog_then_the_step_runs_once(self):
+        o, fk = self.gated("pw-ok")
+        self.assertIn("ASKING busy=True list=False buttons=[False, False, False] limits=False calls=0", o)    # R3: busy while asking
+        self.assertIn("OK calls=1 results=done wrong=0 dialog=False", o)
+
+    def test_a_preview_of_a_root_step_that_is_not_a_fix_asks_for_the_password(self):
+        o, fk = self.gated("pw-preview-update")
+        self.assertIn("kind=step", o)
+        self.assertIn("PREVIEWASK asking=True busy=True calls=0", o)
+        self.assertIn("PREVIEWRAN calls=1 ('system-update', 'apply', True)", o)
+
+    def test_a_preview_of_a_hardware_fix_asks_nothing(self):
+        o, fk = self.gated("pw-preview-fix")
+        self.assertIn("kind=fix", o)
+        self.assertRegex(o, r"PREVIEWFIX asking=False calls=1 \('[a-z0-9-]+', 'apply', True\)")
+
+    def test_an_expired_preview_says_so_and_is_not_rerun(self):
+        o, fk = self.gated("pw-preview-expiry")
+        self.assertIn("PREVIEWEXPIRED expired=True failed_line=False", o)
+
+    def test_the_password_is_nowhere_it_should_not_be(self):
+        o, fk = self.gated("pw-ok")
+        self.assertIn("LEAKCHECK log=False state=False title=False", o)
+        self.assertEqual(fk.read("tally", "0").strip(), "0")
+
+    def test_the_wrong_password_note_names_the_lockout_risk(self):
+        o, fk = self.gated("pw-wrong-then-right")
+        self.assertIn("WRONGNOTE ", o)
+        self.assertIn("That password was wrong. Repeated wrong passwords can lock the account.", o)
+
+    def test_a_guard_turns_a_crashing_worker_into_a_fixed_message(self):
+        for kind in ("raise-check", "raise-prime"):
+            o, fk = self.gated("pw-" + kind)
+            self.assertIn("GUARD %s busy=False authing=False wrong=0 calls=0 fixed=True leaked=False entry=''" % kind, o)
+            self.assertNotIn("canary", o)
+
+    def test_the_two_wrong_limit_decays_after_ten_minutes(self):
+        o, fk = self.gated("pw-decay")
+        self.assertIn("DECAY1 asking=False wrong=2 body=True", o)
+        self.assertIn("DECAY2 asking=False wrong=2", o)                  # 599 s: still refused
+        self.assertIn("DECAY3 asking=True wrong=0 stamp=None", o)        # 601 s: offered again
+        self.assertIn("DECAY4 calls=1 wrong=0 stamp=None", o)
+
+    def test_a_password_free_sudo_asks_nothing(self):
+        o, fk = self.gated("pw-passwordless")
+        self.assertIn("PASSWORDLESS dialog=False calls=1 results=done", o)
+
+    def test_cancel_runs_nothing_and_restores_the_buttons(self):
+        o, fk = self.gated("pw-cancel")
+        self.assertIn("CANCELLED busy=False buttons=[True, True, True] calls=0 wrong=0 saved=[] results=None", o)
+        self.assertEqual(fk.read("tally", "0").strip(), "0")
+
+    def test_wrong_then_right_password(self):
+        o, fk = self.gated("pw-wrong-then-right")
+        self.assertIn("WRONG1 wrong=1 reasked=True", o)
+        self.assertIn("RIGHT calls=1 wrong=0 results=done", o)
+
+    def test_two_wrong_passwords_close_the_dialog_and_the_window_then_refuses(self):
+        o, fk = self.gated("pw-two-wrong")
+        self.assertIn("TWOWRONG heading=Cannot get administrator rights busy=False calls=0", o)
+        self.assertIn("REFUSED asking=False heading=Cannot get administrator rights calls=0 busy=False", o)
+        self.assertIn("STAMPED True", o)                                 # the second wrong password went through lock_out()
+        self.assertIn("LIFTED asking=True wrong=0", o)                   # and the wait lifts it
+        self.assertEqual(fk.read("tally").strip(), "2")                  # the third try never reached sudo
+
+    def test_an_empty_password_is_never_a_try(self):
+        o, fk = self.gated("pw-empty")
+        self.assertIn("EMPTY confirm_enabled=False", o)
+        self.assertIn("TYPED confirm_enabled=True", o)
+        self.assertIn("EMPTYANSWER wrong=0 asking=True", o)
+
+    def test_a_close_request_while_the_dialog_is_open_cancels_the_authorisation_and_changes_nothing(self):
+        o, fk = self.gated("pw-busy")
+        self.assertIn("CLOSEDASKING ret=False busy=False authing=False calls=0 saved=[]", o)
+
+    def test_closing_the_window_while_the_prime_runs_kills_it_and_changes_nothing(self):
+        o, fk = self.gated("pw-primeclose", files={"mode": "primehang"})
+        self.assertIn("PRIMECLOSE running=True ret=False authing=False busy=False child_gone=True calls=0 saved=[]", o)
+
+    def test_sudo_refusals_say_so_and_run_nothing(self):
+        for kind, files, word in (("notallowed", {"mode": "notallowed"}, "may not run administrator"),
+                                  ("weird", {"mode": "weird"}, "frobnicated"),
+                                  ("locked", {"deny": 1}, "locked"),
+                                  ("restricted", {"mode": "restricted"}, "not allowed to execute"),
+                                  ("notimestamp", {"mode": "notimestamp"}, "still asks")):
+            o, fk = self.gated("pw-" + kind, files=files)
+            line = next(ln for ln in o.splitlines() if ln.startswith("REFUSE"))
+            self.assertIn("calls=0 busy=False", line, kind)
+            self.assertIn(word, line, kind)
+            if kind == "locked":
+                self.assertIn("LOCKSTAMP True wrong=2", o)                # a locked result went through lock_out()
+                self.assertIn("LOCKLIFT asking=True wrong=0", o)
+        self.assertEqual(fk.read("calls").count("-S"), 1)       # notimestamp: one prime, no retry loop
+
+    def test_expiry_is_told_apart_from_an_ordinary_failure(self):
+        o, fk = self.gated("pw-expiry")
+        self.assertIn("EXPIRED expired=True results=None", o)
+        self.assertIn("ORDINARY expired=False results=failed", o)
+        self.assertIn("NONROOT found=True", o)
+        self.assertIn("NONROOTRESULT expired=False results=failed", o)           # no sudo was involved: a plain failure
+
+    def test_reboot_probe_needs_no_password_when_polkit_allows_it(self):
+        o, fk = self.gated("pwreboot-allowed")
+        self.assertIn("REBOOT allowed quits=1 rebooting=False dialog=False", o)
+        self.assertEqual(fk.read("systemctl_calls").strip(), "reboot --no-ask-password")
+        self.assertEqual(fk.read("calls"), "")
+
+    def test_reboot_denied_then_the_dialog_then_sudo(self):
+        o, fk = self.gated("pwreboot-auth", files={"systemctl_mode": "auth"})
+        self.assertIn("AUTH rebooting=True busy=True heading=Administrator password", o)
+        self.assertIn("REBOOT auth quits=1 rebooting=False", o)
+        self.assertIn("-n systemctl reboot", fk.read("calls"))
+
+    def test_reboot_denied_then_cancel_restores_the_buttons(self):
+        o, fk = self.gated("pwreboot-cancel", files={"systemctl_mode": "auth"})
+        self.assertRegex(o, r"CANCELREBOOT rebooting=False buttons=\[True, True\] quits=0")
+
+    def test_an_unrelated_reboot_failure_shows_no_dialog(self):
+        o, fk = self.gated("pwreboot-other", files={"systemctl_mode": "other"})
+        self.assertIn("REBOOT other quits=0 rebooting=False dialog=False", o)
+
+    # ---- Phase 6b: a step waiting for a reboot ---------------------------------------------------------
+    BOOT = {"TEST_BOOT_ID": "boot-one"}
+
+    def test_a_step_that_needs_a_reboot_offers_reboot_instead_of_apply(self):
+        o = self.out("pending", env_extra=self.BOOT, writes_state=True)
+        line = next(ln for ln in o.splitlines() if ln.startswith("PENDING "))
+        self.assertIn("labels=Reboot now|Reboot later|Revert", line)
+        self.assertNotIn("Apply", line)
+        self.assertNotIn("Preview", line)
+        self.assertIn("sens=[True, True, True]", line)
+        self.assertIn("Applied. Reboot to finish.", o)
+        self.assertIn("STATE pending={'smt': 'boot-one'}", o)
+        self.assertNotIn("resume=smt", o)                                   # resume passes over the pending step
+        fail = next(ln for ln in o.splitlines() if ln.startswith("PENDINGFAIL"))
+        self.assertIn("Reboot now|Reboot later|Revert|Apply", fail)           # a failed re-run can be tried again
+        self.assertIn("results=failed", fail)
+        self.assertIn("Failed", fail)
+        self.assertIn("Reverted. Reboot to finish.", o)
+        self.assertRegex(o, r"LATER page=\S+")
+
+    def test_relaunch_with_the_same_boot_shows_the_reboot_card_and_another_boot_does_not(self):
+        seed = {"steps": {"snapshot": {"options": {}, "time": "t", "result": "done"}}, "reboot_pending": {"smt": "boot-one"}}
+        o = self.out("relaunch", env_extra=self.BOOT, seed=seed, writes_state=True)
+        self.assertIn("RELAUNCH page=smt reboot=['smt'] labels=Reboot now|Reboot later|Revert", o)
+        self.assertNotIn("resume=smt", o)
+        self.assertRegex(o, r"ALLSET labels=Reboot now")
+        o = self.out("relaunch", env_extra={"TEST_BOOT_ID": "boot-two"}, seed=seed, writes_state=True)
+        self.assertIn("reboot=[]", o)
+        self.assertNotIn("Reboot now|Reboot later", o)
+
+    def test_a_marker_of_the_wrong_shape_is_ignored(self):
+        for bad in ("text", ["smt"], {"smt": 5}, {"unknown-step": "boot-one"}):
+            seed = {"steps": {"snapshot": {"options": {}, "time": "t", "result": "done"}}, "reboot_pending": bad}
+            self.assertIn("reboot=[]", self.out("relaunch", env_extra=self.BOOT, seed=seed, writes_state=True))
+
+    def test_an_update_that_installed_a_kernel_offers_continue_without_rebooting(self):
+        env = dict(self.BOOT, TEST_KERNEL='{"times": [100, 600], "boot": 500}')
+        o = self.out("kernelnew", env_extra=env, writes_state=True)
+        self.assertIn("UPDATE labels=Reboot now|Continue without rebooting|Revert|Run again reboot=['system-update']", o)
+        self.assertIn("QUERIES 1 ONMAIN [False]", o)                     # one rpm query, on the worker thread, never the UI thread
+        self.assertIn("newkernel=True", o)
+        self.assertIn("A new kernel was installed. Rebooting before the hardware fixes is safest.", o)
+        self.assertIn("A new kernel was installed but not started yet.", o.split("HARDWARE")[1])
+
+    def test_an_update_with_no_kernel_installed_after_boot_does_not_ask_for_a_reboot(self):
+        env = dict(self.BOOT, TEST_KERNEL='{"times": [100, 200, 300], "boot": 500}')   # older kernels are kept next to the running one
+        o = self.out("kernelsame", env_extra=env, writes_state=True)
+        self.assertIn("UPDATE labels=Next|Revert|Run again reboot=[] pending=None newkernel=False", o)
+
+    def test_an_unknown_kernel_answer_keeps_the_reboot_card_without_the_sentence(self):
+        for kernel in ('{"times": null, "boot": 500}', '{"times": [100], "boot": null}', '{"times": [], "boot": 500}'):
+            o = self.out("kernelnew", env_extra=dict(self.BOOT, TEST_KERNEL=kernel), writes_state=True)
+            self.assertIn("reboot=['system-update']", o)
+            self.assertIn("newkernel=False", o)
+            self.assertNotIn("A new kernel was installed.", o)
+
+    def test_only_system_update_asks_rpm_about_kernels(self):
+        o = self.out("kernelsmt", env_extra=dict(self.BOOT, TEST_KERNEL='{"times": [900], "boot": 500}'), writes_state=True)
+        self.assertIn("QUERIES 0 ONMAIN []", o)
+        self.assertIn("newkernel=False", o)
+
     def test_second_launch_is_ignored_while_busy_and_honoured_when_idle(self):
         o = self.out("startpage", writes_state=True)
         busy = next(ln for ln in o.splitlines() if ln.startswith("BUSY_LAUNCH"))
-        self.assertNotIn("page=finish", busy)
+        self.assertRegex(busy, r"page=(\S+) last=\1 ")                       # the page did not move
+        self.assertIn("Finish the current step first", busy)                   # the toast was shown
         self.assertRegex(o, r"IDLE_LAUNCH page=(\S+) expect=\1")
+
+    def test_confirmed_revert_runs_the_revert_with_default_options(self):
+        o = self.out("confirmrevert", writes_state=True)
+        self.assertIn("REVERTASK dialog=True", o)
+        self.assertRegex(o, r"REVERTED calls=\[\('[a-z0-9-]+', 'revert', False, True\)\] results=reverted")      # defaults, not the chosen option
+        self.assertIn("ROW ", o)
+
+    def test_the_risk_dialog_appears_once_per_session(self):
+        o = self.out("riskonce", writes_state=True)
+        self.assertIn("RISK first dialog=True", o)
+        self.assertIn("RISK second dialog=False calls=2", o)
+
+    def test_button_lists_for_a_step_without_revert_and_for_a_run_again_step(self):
+        o = self.out("buttonlists")
+        plain = [ln for ln in o.splitlines() if ln.startswith("LIST")][0]
+        self.assertTrue(plain.split()[2].startswith("Next"))
+        self.assertNotIn("Revert", plain)                                           # no revert script, no Revert button
+        self.assertRegex(o, r"LIST [a-z0-9-]+ Next\|Revert\|Run again\n")
+
+    def test_reboot_now_is_offered_on_finish_and_on_all_set_only_while_a_reboot_is_pending(self):
+        o = self.out("rebootoffers")
+        self.assertRegex(o, r"OFFER finish_none Close\n")
+        self.assertRegex(o, r"OFFER finish_pending Reboot now\|Close\n")
+        self.assertNotIn("Reboot now", next(ln for ln in o.splitlines() if ln.startswith("OFFER allset_none")))
+        self.assertIn("Reboot now", next(ln for ln in o.splitlines() if ln.startswith("OFFER allset_pending")))
+
+    def test_gui_on_a_machine_that_is_not_a_tabpro_starts_on_the_first_step_with_a_note(self):
+        r = self.run_window("nontab", 2500, "gui", width=1200, force=False)
+        line = next(ln for ln in r.stdout.splitlines() if ln.startswith("NONTAB"))
+        self.assertRegex(line, r"page=(\S+) first=\1 ")
+        self.assertIn("not a Galaxy TabPro S", line.split("banner=")[1])
+
+    def test_a_second_process_hands_over_to_the_running_window(self):
+        if not os.environ.get("TABPRO_PRIVATE_BUS_TESTS"):
+            self.skipTest("starts a private session bus (and, on a desktop, its portals): set TABPRO_PRIVATE_BUS_TESTS=1; the container runs do")
+        if not (shutil.which("dbus-run-session") and shutil.which("dbus-daemon")):
+            self.skipTest("needs dbus-run-session and dbus-daemon for a private session bus")
+        r = self.run_window("handover", 2500, "wizard", width=1200, writes_state=True, env_extra={"PRIVATE_RUNTIME": "1", "GTK_USE_PORTAL": "0", "ADW_DISABLE_PORTAL": "1"}, wrap=(shutil.which("dbus-run-session"), "--dbus-daemon=" + shutil.which("dbus-daemon"), "--"), allow=BUS_NOISE)
+        m = re.search(r"HANDOVER page=(\S+) expect=(\S+) rc=(\d+)", r.stdout)
+        self.assertEqual((m.group(1), m.group(3)), (m.group(2), "0"), r.stdout)
+        self.assertIn("A setup window is already open; its step selection was kept.", r.stdout)
+
+    def test_gui_with_no_display_says_so_and_runs_the_text_menu(self):
+        env = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "DISPLAY")}
+        r = subprocess.run([sys.executable, "-B", TOOL, "gui"], env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+        self.assertIn("No desktop session: using the text menu.", r.stderr)
 
     def test_apply_revert_and_preview_through_the_window(self):
         r = self.run_window("runrevert", 2500, "wizard", width=1200, writes_state=True)
