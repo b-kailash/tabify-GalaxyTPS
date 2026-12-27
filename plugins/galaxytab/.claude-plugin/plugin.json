@@ -1,0 +1,9 @@
+{
+  "name": "galaxytab",
+  "version": "0.1.0",
+  "description": "Admin helpers for a Samsung Galaxy TabPro S running Fedora: crash analysis, hardware check, and the tabify fixes (read-only or preview first).",
+  "author": { "name": "b-kailash" },
+  "homepage": "https://b-kailash.github.io/tabify-GalaxyTPS/",
+  "repository": "https://github.com/b-kailash/tabify-GalaxyTPS",
+  "license": "Unlicense"
+}

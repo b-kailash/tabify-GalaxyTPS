@@ -180,6 +180,22 @@ Add a folder with those four files and it shows up in every front end. `lib/comm
 Wizard steps are folders under `steps/` built the same way (see [docs/WIZARD.md](docs/WIZARD.md)).
 Run the tests with `python3 -m unittest discover -s tests`.
 
+## Claude Code plugin (optional)
+
+`plugins/galaxytab/` is a [Claude Code](https://code.claude.com/docs/en/setup) plugin for admin tasks on the tablet:
+`/galaxytab:analyse-crash`, `/galaxytab:check-hardware` and `/galaxytab:tabify`. The skills only read the system or
+preview a fix; applying anything is left to you. Install it from this repository:
+
+```
+curl -fsSL https://claude.ai/install.sh | bash
+claude
+/plugin marketplace add b-kailash/tabify-GalaxyTPS
+/plugin install galaxytab@tabify-galaxytps
+```
+
+It needs a Claude account, and with no keyboard it is easiest to run over SSH from another computer. The plugin files pass
+`claude plugin validate`; running them on the tablet is `[⚠️ UNVERIFIED]` until tried there.
+
 ## Licensing
 
 * This tool's own code and the audio files from upstream: **public domain** ([Unlicense](LICENSE)).

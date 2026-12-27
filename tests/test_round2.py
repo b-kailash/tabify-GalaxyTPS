@@ -1243,6 +1243,14 @@ def poll():
     return False
 GLib.timeout_add(50, poll)
 sys.argv = ["tabify-GalaxyTPS"] + sys.argv[3:]
+if mode == "nontab":     # hermetic: whatever machine this runs on, its DMI id is not read
+    import builtins
+    _open = builtins.open
+    def _no_dmi(path, *a, **k):
+        if str(path).startswith("/sys/class/dmi/id/"):
+            raise FileNotFoundError(path)
+        return _open(path, *a, **k)
+    builtins.open = _no_dmi
 runpy.run_path(%(tool)r, run_name="__main__")
 """
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

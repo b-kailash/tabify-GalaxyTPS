@@ -1,0 +1,12 @@
+{
+  "name": "tabify-galaxytps",
+  "owner": { "name": "b-kailash" },
+  "metadata": { "description": "Claude Code plugins for the Samsung Galaxy TabPro S on Fedora (tabify-GalaxyTPS)." },
+  "plugins": [
+    {
+      "name": "galaxytab",
+      "source": "./plugins/galaxytab",
+      "description": "Admin helpers for a Samsung Galaxy TabPro S running Fedora: crash analysis, hardware check, and the tabify fixes (read-only or preview first)."
+    }
+  ]
+}
