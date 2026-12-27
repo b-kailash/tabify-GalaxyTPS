@@ -33,7 +33,7 @@ In the graphical wizard a preset only highlights the suggested steps; you still 
 3. **Hardware fixes**, then a reboot checkpoint, because the fixes only take effect on the next boot. The wizard offers to reboot and can be started again afterwards.
 4. **Speed**: power profile, file indexing and the CPU threads.
 5. **Cleanup**: remove software you do not need and turn off unneeded services. This is after the update, so it works on the current package set.
-6. **Apps**: browsers, then VLC, then the streaming launchers, then games.
+6. **Apps**: browsers, then VLC, then the streaming launchers, then games, then the optional Claude Code step.
 7. **Touch and display**: keyboard, text size, then the app grid last, so it includes everything just installed.
 
 ## Other Fedora versions and desktops
@@ -242,6 +242,18 @@ Options:
 - **Games** (pick any). Default: Sudoku, Mahjongg. Choices: Sudoku; Mahjongg; Minesweeper; Chess; Solitaire (AisleRiot); Lights Off; Quadrapassel (Tetris-like); 2048.
 
 Undo: Revert removes the games this step installed.
+
+#### `claude-code` - Claude Code (optional)
+
+Optional, runs as you, works on image-based fedora.
+
+Downloads Anthropic's installer from https://claude.ai/install.sh and runs it as you, never as root; Claude Code goes into your home folder and updates itself. It needs a Claude account and the network, and it cannot sign you in: run claude once afterwards. The tablet has 3.9 GB of RAM, slightly under the vendor's stated 4 GB minimum, so expect it to be slow and to compete with the desktop; it is easiest to use from another computer over SSH. If claude is already installed this step shows as applied, and Run again adds the plugin. The galaxytab plugin only reads the system or previews a fix; a plugin added to a Claude Code that was already installed is left in place by Revert. Revert removes the plugin and Claude Code, and the installer's download cache in ~/.claude/downloads, only if this step installed them; the rest of ~/.claude is kept, and changes the installer may have made to shell startup files or ~/.claude.json are not undone. Not yet tried on the tablet.
+
+Options:
+
+- **galaxytab plugin**. Default: Install the galaxytab plugin. Choices: Install the galaxytab plugin; Do not install the plugin.
+
+Undo: Revert removes the plugin and Claude Code, with the installer's download cache in `~/.claude/downloads`, only if this step installed them; the rest of `~/.claude` is kept, and a plugin added to a Claude Code that was already installed is left in place. Changes the installer may have made to shell startup files or `~/.claude.json` are not undone.
 
 
 ### Touch and display

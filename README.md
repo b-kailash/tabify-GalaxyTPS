@@ -193,6 +193,7 @@ claude
 /plugin install galaxytab@tabify-galaxytps
 ```
 
+The setup wizard also has an optional "Claude Code (optional)" step that installs Claude Code and the plugin for you (not yet tried on the tablet).
 It needs a Claude account, and with no keyboard it is easiest to run over SSH from another computer. The plugin files pass
 `claude plugin validate`; running them on the tablet is `[⚠️ UNVERIFIED]` until tried there.
 
