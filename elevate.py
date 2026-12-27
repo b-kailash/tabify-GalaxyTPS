@@ -47,14 +47,22 @@ def _env():
     return env
 
 
+def _refused(low):
+    """sudo's refusal lines carry the host name, so they are tested before any other wording."""
+    return "not in the sudoers file" in low or "may not run sudo" in low or "is not allowed to" in low
+
+
+def _lockout(low):
+    return "account is locked" in low or "account locked" in low or "locked due to" in low     # [⚠️ UNVERIFIED] real faillock wording
+
+
 def _classify(text):
     low = text.lower()
-    # the refusal lines carry the host name, so they are tested before the lockout wording (a host called "unlocked-1")
-    if "not in the sudoers file" in low or "may not run sudo" in low or "is not allowed to" in low:
+    if _refused(low):                       # before the lockout wording: a host may be called "unlocked-1"
         return NOT_ALLOWED
     if "a password is required" in low:
         return NEEDS_PASSWORD
-    if "account is locked" in low or "account locked" in low or "locked due to" in low:   # [⚠️ UNVERIFIED] real faillock wording
+    if _lockout(low):
         return LOCKED
     return UNUSABLE
 
@@ -158,7 +166,9 @@ def prime(password):
     if rc == 0:
         return Result(OK, "")
     low = text.lower()
-    if "locked" in low:
+    if _refused(low):
+        return Result(NOT_ALLOWED, text)
+    if _lockout(low):                       # wins over "Sorry, try again" printed in the same output
         return Result(LOCKED, text)
     if "sorry, try again" in low or "incorrect password" in low or "authentication failure" in low:
         return Result(WRONG_PASSWORD, text)

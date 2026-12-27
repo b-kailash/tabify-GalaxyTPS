@@ -40,6 +40,12 @@ class CheckTests(WithFakes):
         self.assertEqual(elevate._classify("sudo: Account locked due to 3 failed logins"), elevate.LOCKED)
         self.assertEqual(elevate._classify("the unlocked cupboard"), elevate.UNUSABLE)
 
+    def test_prime_with_a_host_named_like_a_lockout_is_not_allowed(self):
+        self.fk.set("mode", "primehostrefuse")
+        res = elevate.prime("whatever")
+        self.assertEqual(res.code, elevate.NOT_ALLOWED)
+        self.assertIn("unlocked-1", res.text)
+
     def test_unrecognised_output_is_unusable_and_carries_the_raw_text(self):
         self.fk.set("mode", "weird")
         res = elevate.check()

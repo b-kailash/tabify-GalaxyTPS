@@ -38,6 +38,7 @@ if [ "$1" = "-n" ] && [ "$2" = "-l" ]; then
 fi
 if [ "$1" = "-S" ]; then
     if [ "$mode" = primehang ]; then sleep 60; exit 1; fi
+    if [ "$mode" = primehostrefuse ]; then echo "Sorry, user alice may not run sudo on unlocked-1." >&2; exit 1; fi
     IFS= read -r line
     if [ "$tally" -ge "$deny" ]; then echo "sudo: The account is locked due to $tally failed logins." >&2; exit 1; fi
     if [ "$line" = "$pw" ]; then
